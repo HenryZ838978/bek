@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Bek Arena — 逐帧决策可视化</title>
+<style>
+  :root { --bg:#111418; --fg:#d7dde4; --dim:#8a94a3; --acc:#5aa9e6; --ok:#4cc38a; --bad:#e0655a; --warn:#e0b45a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif; display:flex; height:100vh; }
+  aside { width:300px; border-right:1px solid #232a33; overflow-y:auto; padding:14px; flex:none; }
+  aside h1 { font-size:16px; margin:0 0 4px; }
+  aside .sub { color:var(--dim); font-size:12px; margin-bottom:12px; }
+  .grp { margin:12px 0 4px; font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
+  .case { padding:8px 10px; border-radius:6px; cursor:pointer; margin:2px 0; border:1px solid transparent; }
+  .case:hover { background:#1a2029; }
+  .case.sel { background:#1c2836; border-color:var(--acc); }
+  .case .t { font-weight:600; }
+  .case .m { font-size:12px; color:var(--dim); }
+  main { flex:1; padding:18px 24px; overflow-y:auto; }
+  .meta { display:flex; gap:22px; flex-wrap:wrap; margin-bottom:10px; }
+  .meta div span { display:block; color:var(--dim); font-size:11px; }
+  .meta div b { font-size:16px; font-weight:600; }
+  canvas { width:100%; height:300px; background:#0c0f13; border:1px solid #232a33; border-radius:8px; cursor:crosshair; }
+  .legend { color:var(--dim); font-size:12px; margin:8px 2px 14px; }
+  .legend i { display:inline-block; width:18px; height:3px; vertical-align:middle; margin:0 4px 0 12px; border-radius:2px; }
+  .ctl { display:flex; gap:10px; align-items:center; margin-bottom:8px; }
+  button { background:#1c2836; color:var(--fg); border:1px solid #2c3a4a; border-radius:6px;
+           padding:7px 16px; cursor:pointer; font-size:13px; }
+  button:hover { background:#24374c; }
+  .trk { display:flex; gap:26px; margin-top:6px; }
+  .trk label { color:var(--dim); font-size:12px; display:block; }
+  .trk audio { width:420px; height:28px; }
+  .note { background:#161c24; border:1px solid #232a33; border-radius:8px; padding:10px 14px;
+          margin-top:14px; color:var(--dim); font-size:13px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Bek Arena</h1>
+  <div class="sub">中文自然对话（MagicData，仅内部基线）· 逐帧 P(interrupt) · duck-then-stop</div>
+  <div class="nav" style="margin-bottom:12px;font-size:12px">
+    <a href="xiangsheng.html" style="color:var(--acc)">▶ arena 主页（相声极端 ／ 客服 MagicData 双场景）</a> ·
+    <a href="arena.html" style="color:var(--dim)">arena 旧版</a> ·
+    <a href="main.html" style="color:var(--dim)">主 showcase（一屏三区）</a> ·
+    <a href="echo.html" style="color:var(--dim)">丢包三档</a> ·
+    <a href="internal.html" style="color:var(--dim)">内部动因页</a>
+  </div>
+  <div id="list"></div>
+</aside>
+<main>
+  <div class="meta" id="meta"></div>
+  <div class="ctl">
+    <button id="play">▶ 播放</button>
+    <span id="tcur" style="color:var(--dim)"></span>
+  </div>
+  <canvas id="cv"></canvas>
+  <div class="legend">
+    <i style="background:var(--acc)"></i>P(interrupt)
+    <i style="background:var(--bad)"></i>thr = 0.35
+    <i style="background:var(--warn)"></i>duck 事件
+    <i style="background:var(--ok)"></i>agent 起播
+  </div>
+  <div class="trk">
+    <div><label>用户轨（AEC 前，含信道档）</label><audio id="au" controls></audio></div>
+    <div><label>agent 轨（TTS 参考，第二路输入）</label><audio id="ag" controls></audio></div>
+  </div>
+  <div class="note" id="note"></div>
+</main>
+<script src="data.js"></script>
+<script>
+const TAGS = {
+  "miss-a":    ["漏判·训练分布（(a) 全程不过 thr）", "P(interrupt) 全程低于 0.35 —— 中文短打断训练分布缺口（BEK-REPORT §1b：55% 的漏判属此类）。峰值 0.12–0.32 vs 命中组 p50 0.93，两组几乎完全分离。修复 = 补中文数据重训头，不是调参。"],
+  "miss-blate":["漏判·响应斜率（b-late 过门晚于窗尾）", "证据最终积累过了 thr，但晚了 0.12–0.31s 出评分窗——中文响应斜率低（§1b：25% 漏判属此类）。duck 会来，只是慢于 p90 目标。"],
+  "ctrl-hi":   ["命中·教科书式真打断", "高峰 + 即时 duck：P(interrupt) 快速过 0.35，duck（黄线）随后确认。配合 agent 轨可听回声压制与抢话重叠。"],
+  "ctrl-lo":   ["命中·贴阈低峰", "峰值 <0.55 仍命中——判头在低证据区的输出，边界样本。"],
+};
+let sel = null, raf = null;
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const au = document.getElementById("au"), ag = document.getElementById("ag");
+
+function fmt(n, d=3){ return Number(n).toFixed(d); }
+function loadList(){
+  const list = document.getElementById("list");
+  let html = "";
+  for (const [tag, [title]] of Object.entries(TAGS)) {
+    const cs = CASES.filter(c => c.tag === tag);
+    if (!cs.length) continue;
+    html += `<div class="grp">${title}</div>`;
+    for (const c of cs)
+      html += `<div class="case" data-id="${c.id}"><div class="t">${c.id.replace(/^case_/,"")}</div>
+        <div class="m">${c.cond} · dur ${fmt(c.dur,1)}s · peak ${fmt(Math.max(...c.frames.map(f=>f[1])))}</div></div>`;
+  }
+  list.innerHTML = html;
+  list.querySelectorAll(".case").forEach(el => el.onclick = () => select(el.dataset.id));
+}
+function select(id){
+  document.querySelectorAll(".case").forEach(e => e.classList.toggle("sel", e.dataset.id === id));
+  sel = CASES.find(c => c.id === id);
+  au.src = `data/${id}_user.wav`; ag.src = `data/${id}_agent.wav`;
+  const peak = Math.max(0.4, ...sel.frames.map(f => f[1]));
+  document.getElementById("meta").innerHTML = `
+    <div><span>案例</span><b>${sel.id}</b></div>
+    <div><span>信道档</span><b>${sel.cond}</b></div>
+    <div><span>标签</span><b style="color:${sel.tag.startsWith("miss")?"var(--bad)":"var(--ok)"}">${sel.label}</b></div>
+    <div><span>事件时长</span><b>${fmt(sel.dur,1)}s</b></div>
+    <div><span>峰 P</span><b>${fmt(peak)}</b></div>
+    <div><span>duck 数（窗内）</span><b>${sel.ducks.length}</b></div>`;
+  document.getElementById("note").innerHTML =
+    `<b>${TAGS[sel.tag][0]}</b> — ${TAGS[sel.tag][1]}（来源 ${sel.src}）`;
+  draw();
+}
+function draw(){
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr,0,0,dpr,0,0);
+  const t0 = sel.frames[0][0], t1 = sel.frames[sel.frames.length-1][0];
+  const X = t => (t - t0) / (t1 - t0) * (W - 60) + 50;
+  const Y = p => H - 34 - p * (H - 60);
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle = "#e0655a"; ctx.setLineDash([5,4]); ctx.beginPath();
+  ctx.moveTo(50, Y(sel.thr)); ctx.lineTo(W-10, Y(sel.thr)); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "#8a94a3"; ctx.font = "11px sans-serif";
+  for (const p of [0, .35, .7, 1]) ctx.fillText(p.toFixed(2), 14, Y(p)+4);
+  for (const d of sel.ducks) {
+    if (d < t0 || d > t1) continue;                          // 只画轨迹窗内的 duck
+    ctx.strokeStyle = "#e0b45a"; ctx.beginPath(); ctx.moveTo(X(d), 26); ctx.lineTo(X(d), H-30); ctx.stroke();
+    ctx.fillStyle = "#e0b45a"; ctx.fillText("duck", X(d)-12, 18);
+  }
+  if (sel.agent_start > t0 && sel.agent_start < t1) {
+    ctx.strokeStyle = "#4cc38a"; ctx.beginPath(); ctx.moveTo(X(sel.agent_start), 26); ctx.lineTo(X(sel.agent_start), H-30); ctx.stroke();
+    ctx.fillStyle = "#4cc38a"; ctx.fillText("agent 起播", X(sel.agent_start)-24, 18);
+  }
+  ctx.strokeStyle = "#6b7686"; ctx.setLineDash([2,3]); ctx.beginPath();      // t0 = 标注打断 onset
+  ctx.moveTo(X(0), 26); ctx.lineTo(X(0), H-30); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "#6b7686"; ctx.fillText("t0（标注 onset）", X(0)-40, H-16);
+  ctx.strokeStyle = "#5aa9e6"; ctx.lineWidth = 2; ctx.beginPath();
+  sel.frames.forEach(([t,p], i) => i ? ctx.lineTo(X(t),Y(p)) : ctx.moveTo(X(t),Y(p)));
+  ctx.stroke(); ctx.lineWidth = 1;
+  if (au.currentTime > 0) {                                  // 播放光标：音频 0 点 = t0−20s（WARMUP）
+    ctx.strokeStyle = "#fff"; ctx.setLineDash([2,3]); ctx.beginPath();
+    ctx.moveTo(X(au.currentTime + t0 - 20), 26); ctx.lineTo(X(au.currentTime + t0 - 20), H-30); ctx.stroke(); ctx.setLineDash([]);
+    document.getElementById("tcur").textContent = `t − t0 = ${fmt(au.currentTime - 20, 2)}s`;
+  }
+}
+document.getElementById("play").onclick = () => {
+  if (au.paused) {
+    if (au.currentTime < 18.5 || au.currentTime > 22.5)      // 音频前 20s 是 warmup，直接跳到轨迹段
+      au.currentTime = ag.currentTime = 18.5;                // = t0 − 1.5s
+    au.play(); ag.play(); raf = requestAnimationFrame(function loop(){ draw(); if(!au.paused) requestAnimationFrame(loop); });
+  } else { au.pause(); ag.pause(); }
+};
+cv.onclick = e => {
+  const r = cv.getBoundingClientRect(), t = (e.clientX - r.left - 50) / (r.width - 60) * (sel.frames[sel.frames.length-1][0] - sel.frames[0][0]) + sel.frames[0][0];
+  au.currentTime = ag.currentTime = Math.max(0, t + 20);      // 轨迹 t → 音频秒（0 点 = t0−20）
+  draw();
+};
+addEventListener("resize", () => sel && draw());
+loadList(); select(CASES[0].id);
+</script>
+</body>
+</html>

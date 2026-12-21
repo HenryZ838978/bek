@@ -1,0 +1,601 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{authblk}
+\usepackage{natbib}
+\usepackage{tabularx}
+\usepackage{float}
+\usepackage{microtype}
+
+\setlength{\emergencystretch}{3em}
+\hyphenpenalty=1500
+\exhyphenpenalty=100
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!70!black,
+  citecolor=green!50!black,
+  urlcolor=blue!60!black,
+  pdftitle={Bek: A Causal Streaming System-1 Decision Layer for Telephone Voice Agents},
+  pdfauthor={Jing Zhang},
+}
+
+\newcommand{\Bek}{\textsc{Bek}}
+\newcommand{\ovmin}{\mathrm{s/min}}
+
+\title{%
+  \textbf{\Bek}: A Causal Streaming System-1 Decision Layer\\
+  for Telephone Voice Agents%
+}
+\author[1]{Jing Zhang\thanks{Correspondence: \url{https://github.com/HenryZ838978}}}
+\affil[1]{Independent Research}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Telephone voice agents must decide, every few hundred milliseconds, \emph{which
+slice of incoming audio is worth sending to the downstream ASR\,$\rightarrow$\,LLM
+stack at all}. Voice-activity detection answers only ``is there sound,'' so a
+listener's ``mm-hm'' costs a full wasted inference pass. We follow the
+audio-Jev formulation --- audio plus an explicit answer space, one forward pass,
+structured output, no autoregressive generation --- and build the half it leaves
+out for telephony: a \emph{causal streaming} version of the same proposition.
+\Bek{} is a 4.8\,MB decision head on a frozen speech encoder with a second input
+(the agent's own TTS), emitting a judgement every 60\,ms.
+
+We make three contributions. First, we argue that end-of-turn classification
+accuracy is the wrong target and replace it with \textbf{overlap seconds per
+minute}; we document a labelling-leak erratum in our own earlier metric as
+evidence of that metric family's systematic risk. Second, we show a
+\textbf{two-tier output} (duck-then-stop) attenuates fast-path false triggers by
+$128\times$ under packet loss ($256$ single-tier barge-ins reduced to $2$
+penetrations at $5\%$ frame loss), and we report the loss rate at which it
+first fails. Third, we show that \textbf{no single fixed threshold} clears both
+a high-density interjection scene and a call-centre scene, while a
+label-free density-feedback regulator clears both.
+
+On MagicData Chinese call-centre dialogue ($n{=}328$), \Bek{} reaches
+$1.066\,\ovmin$ of overlap against $1.829$ (TEN VAD) and $2.020$ (silero), at
+$91.6\%$ true-interrupt recall. We report failures as first-class results,
+including a Chinese short-interrupt gap we did not close and an
+ablation set we have not completed.
+\end{abstract}
+
+\section{Introduction}
+
+Qwen-Audio-Jev \citep{qwenaudiojev} formulates audio decision-making as \emph{audio $+$ a
+natural-language question $+$ an explicit answer space $\rightarrow$ one forward
+pass producing structured output} (Choice / Noul / Score heads; no
+autoregressive generation, no free-text parsing). Turn completion appears there
+as one of 31 tasks, posed as a \emph{whole-clip} noul proposition
+(task inventory in the release repository).
+
+A telephone agent needs the causal streaming version of that same proposition:
+on the order of every 200\,ms, looking only at history, it must simultaneously answer
+``backchannel or real interruption,'' ``caller, bystander, or my own echo,''
+and emit something that can directly drive a stop-playback action. \Bek{} is
+that layer.\footnote{The name is a double reading. Georg von \emph{Békésy}
+(Nobel 1961, cochlear travelling-wave theory): the cochlea sits before the
+nerve and resolves sound into place-coding in a single mechanical forward pass.
+\Bek{} is also the skeleton of \textsc{bREaK} (b\,$\cdot$\,e\,$\cdot$\,k) --- what
+it answers each frame is the nature of that break: is this breath, or is this
+yielding the floor?}
+
+\paragraph{Why the whole-clip caliber does not transfer.}
+Three reproducible observations. (i) Jev-Tiny scores $95.49\%$ on its own
+benchmark but mis-truncates $37$--$60\%$ of Chinese hold segments on eot-bench
+\citep{eotbench}, stratified by pause length. (ii) Its streaming capability was trained for
+VAD/SNR only; turn completion exists in the whole-clip form, recomputing the
+prefix each step with no KV cache. (iii) It has no second input, so it is
+\emph{structurally} unable to separate the agent's own echo from the user ---
+the first failure mode of hands-free telephony (we measure $7/298 = 2.35\%$
+self-interruptions before our fix, $0/298$ after).
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=1.4em,itemsep=1pt]
+  \item A causal streaming decision head: frozen encoder, small trained head,
+        $115.4$\,ms per frame on one CPU thread (\Cref{sec:arch}).
+  \item Replacing turn-classification accuracy with overlap seconds per minute,
+        plus a self-reported metric erratum motivating the change
+        (\Cref{sec:metric}).
+  \item A two-tier duck-then-stop output with a measured $128\times$
+        attenuation ($256\!\rightarrow\!2$) \emph{and} a located failure point
+        (\Cref{sec:arch}).
+  \item Evidence that threshold configurability is a requirement, not
+        overfitting: no fixed operating point clears both scenes we test,
+        while an online label-free regulator does (\Cref{sec:twogate}).
+  \item Failures and boundaries as a standalone section (\Cref{sec:limits}).
+\end{enumerate}
+
+\section{End-of-turn accuracy is the wrong target}\label{sec:metric}
+
+\paragraph{Caliber change collapses reported accuracy.}
+Four off-the-shelf systems report $90\%+$ on their own benchmarks and
+mis-truncate $39$--$84\%$ on third-party long-pause material. On eot-bench \citep{eotbench},
+Smart Turn v3.2 \citep{smartturn} and Jev-Tiny mis-truncate $39.6$--$46.5\%$ of Chinese holds
+below $0.6$\,s, rising to $60.0\%$ at $1.2$--$2.0$\,s. A VAD with an $0.8$\,s
+hangover is at $0.4\%$ on short pauses but $57$--$71\%$ at $0.6$--$1.2$\,s
+($n{=}2288$, English). No system is stable along the simplest possible
+stratification: pause length.
+
+\paragraph{An erratum in our own metric.}
+Our early end-of-turn caliber scored at the end of a silence region. Because
+eot silences run to the end of the recording (median $1.4$--$3.5$\,s) while hold
+silences have median $0.30$\,s, \emph{``how long it has been silent'' leaks the
+label directly}, inflating recall. We report this because it illustrates a
+systematic risk in the whole metric family: any binary end-of-turn classifier
+defined on silence regions rewards the model for exploiting pause duration as a
+label proxy. All affected numbers were recomputed under a corrected caliber.
+
+\paragraph{The metric we use instead.}
+Let $\mathcal{E}$ be the scored events, each with user-speech onset $t_0^{(i)}$
+and end $t_{\mathrm{end}}^{(i)}$; let $t_{\mathrm{silent}}^{(i)}$ be when agent
+playback actually reaches silence and $t_{\mathrm{duck}}^{(i)}$ when it is
+first attenuated. Then
+
+\begin{equation}
+\mathrm{Overlap}\;[\ovmin] \;=\;
+\frac{\sum_{i\in\mathcal{E}} o_i}{\,|\mathcal{E}|\cdot W/60\,},
+\qquad
+o_i=
+\begin{cases}
+\bigl(t_{\mathrm{duck}}^{(i)}-t_0^{(i)}\bigr)
+  +\alpha\bigl(t_{\mathrm{silent}}^{(i)}-t_{\mathrm{duck}}^{(i)}\bigr)
+  & \text{detected},\\[4pt]
+\min\!\bigl(t_{\mathrm{end}}^{(i)}-t_0^{(i)},\,C\bigr) & \text{missed},
+\end{cases}
+\label{eq:overlap}
+\end{equation}
+
+with event window $W=23$\,s, miss cap $C=2.5$\,s, and residual weight
+$\alpha=0.3$ for the ducked interval (playback at $\times0.3$ is attenuated,
+not silent, so it is counted at its deployed gain rather than discarded).
+
+The confirmation window $X{=}0.7$\,s is \emph{not} a separate term: it enters
+through $t_{\mathrm{silent}}$, since stop fires at $t_{\mathrm{duck}}+X$ unless
+the text layer arbitrates sooner. VAD baselines have no duck tier, so
+$\alpha$ vanishes and $t_{\mathrm{silent}}=t_{\mathrm{trigger}}+1.2$\,s.
+
+Backchannel false-interrupts are deliberately \emph{not} a term in
+\Cref{eq:overlap}: wrongly stopping on a backchannel produces no user-speech
+overlap. We report them in a separate column because they carry the
+product-side cost --- one wasted ASR\,$+$\,LLM pass and one broken turn --- and
+because a system could otherwise minimise \Cref{eq:overlap} by never stopping
+at all. The two columns must be read together; neither alone determines a
+ranking.
+
+\paragraph{Latency dominates model choice by $5.5\times$.}
+On FD-Bench v1.5 interruption replay \citep{fdbench} (en $n{=}472$, zh $n{=}465$), lowering
+stop-playback reaction from $0.8$\,s to $0.2$\,s saves $0.85\,\ovmin$ (zh) and
+$0.87$--$1.0\,\ovmin$ (en). Swapping in the best available model at fixed
+reaction saves only $0.21$ (zh) to $0.51$ (en). Two consequences follow: the
+primary metric must be overlap seconds per minute, and the first design goal is
+end-to-end time from user onset to silence --- which forces the two-tier shape
+of \Cref{sec:arch}.
+
+\section{Architecture: duck-then-stop}\label{sec:arch}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig4_architecture.pdf}
+  \caption{\Bek{} is a small causal head on a frozen encoder \citep{sensevoice}, with the agent's
+  own TTS as a second input. The fast path (\textsc{duck}) never waits for
+  future audio; the confirmation path (\textsc{stop}) absorbs its false
+  triggers. The threshold is set online by a label-free density-feedback
+  regulator.}
+  \label{fig:arch}
+\end{figure}
+
+\paragraph{Three time scales, not one.}
+These are distinct quantities and we use all three. The \emph{upstream block}
+is $192$\,ms ($3072$ samples at $16$\,kHz) --- the unit in which audio arrives
+and \texttt{push()} is called. Within each block the head emits a
+\emph{decision tick} every $60$\,ms, so one block yields three judgements
+(reported lag $35$--$155$\,ms). The \emph{confirmation window} is
+$X{=}0.7$\,s, the time stop waits before committing. Separately,
+\emph{compute} per block is $115.4$\,ms on one CPU thread or $73.0$\,ms on
+GPU (\Cref{sec:exp}), comfortably inside the $192$\,ms block budget.
+
+\paragraph{Design chain.}
+\Cref{sec:metric} establishes latency as a $5.5\times$ lever, so the fast path
+cannot wait for future audio. But a single-tier fast path that never confirms
+must false-trigger heavily on degraded channels. Hence a confirmation tier that
+costs no latency on the fast path: \textsc{duck} attenuates playback by
+$\times 0.3$ immediately and recoverably; \textsc{stop} actually halts playback
+after a confirmation window of $X{=}0.7$\,s, or earlier if the text layer
+arbitrates.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.72\textwidth]{figures/fig3_duck_stop.pdf}
+  \caption{Echo self-interruption under progressive frame loss ($n{=}298$,
+  agent TTS mixed back at $-25$\,dB / $150$\,ms). The fast path degrades
+  monotonically ($8.4\rightarrow68.5\rightarrow85.9\%$) while the confirmation
+  tier holds at zero through $2\%$ loss and \emph{first fails at $5\%$}
+  ($2/298 = 0.67\%$, above our $<0.5\%$ line). A single-tier system would have
+  barged in 256 times at $5\%$ loss.}
+  \label{fig:duckstop}
+\end{figure}
+
+The two escaping cases are diagnosed: at $5\%$ loss the echo Pearson
+correlation is itself torn by dropped frames (corr $0.47$/$0.64$, below
+threshold), whereas $2\%$ loss merely zeroes $2\%$ of samples. We prefer
+reporting monotonicity plus a located failure point over claiming zero
+rebound. The attenuation factor is defined as
+\begin{equation}
+  A \;=\; \frac{\text{duck-tier false triggers at }5\%\text{ loss}}
+               {\text{stop-tier penetrations at }5\%\text{ loss}}
+    \;=\; \frac{256}{2} \;=\; 128\times ,
+  \label{eq:atten}
+\end{equation}
+i.e.\ a single-tier system --- one that stops whenever its fast path fires ---
+would have barged in 256 times, where the two-tier system barges in twice.
+Both counts are over the same $n{=}298$ trials, so equivalently
+$A = 85.9\%/0.67\%$ using the percentages in \Cref{fig:duckstop}, and
+$254/256 = 99.2\%$ of duck-tier false triggers are absorbed. We quote $A$
+rather than the absorption rate because $A$ degrades as loss increases while
+the absorption rate saturates near $100\%$. All remaining cost lands on the recoverable
+volume duck ($0.5$\,s hang). For context, $5\%$ frame loss is already a very
+poor channel ($<2\%$ is typical for 3G voice).
+
+\paragraph{Second input and echo check.}
+Before stopping, we take the maximum Pearson correlation between the raw
+upstream in the confirmation window and the agent reference over lags
+$[0,0.35]$\,s; $\geq 0.7$ (or upstream RMS $<10^{-4}$) means echo, and playback
+continues. This is a purely acoustic provenance decision requiring no semantics
+--- which is exactly why it stays in the decision layer while ``backchannel vs
+interruption'' and ``should I heed this bystander'' go to the text layer: for
+the same acoustics, those answers depend on what was said, this one does not.
+Sensitivity is flat across $0.5$--$0.95$ (all give zero residual at P-0), so
+we take $0.7$ as the midpoint of that plateau rather than as a tuned value;
+disabling the check entirely is one constant.
+
+\section{Experiments}\label{sec:exp}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig1_main_metric.pdf}
+  \caption{MagicData Chinese call-centre dialogue, $n{=}328$ ($173$
+  backchannel $+$ $155$ interruption), one scorer, one event set, $X{=}0.7$\,s.
+  \textbf{(a)} Overlap seconds per minute, the primary metric. \textbf{(b)} The
+  same four systems in recall / false-interrupt space. The two VADs differ by
+  one point on recall but $28$ on false-interrupts: both are positions on a
+  single operating-point axis, which is why neither coordinate alone orders
+  the systems (see \Cref{eq:overlap}).}
+  \label{fig:main}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\small
+\caption{MagicData Chinese call-centre dialogue, clean / phone 8\,k.
+All four rows share one event set ($n{=}328 = 173$ backchannel $+$ $155$
+interruption, after the enrolment filter), one scorer, and $X{=}0.7$\,s.
+Wilson $95\%$ CI in brackets. \Bek{} v2-A and v5 are \emph{the same
+checkpoint} at two operating points; bold marks the best value per column.}
+\label{tab:main}
+\footnotesize
+\begin{tabularx}{\textwidth}{Xccc}
+\toprule
+ & overlap $\ovmin$ $\downarrow$ & bc false-interrupt $\downarrow$ & int recall $\uparrow$ \\
+\midrule
+\multicolumn{4}{l}{\emph{MagicData zh, $n{=}328$ --- clean / phone 8\,k}}\\[2pt]
+\Bek{} v2-A (fixed thr $0.35$) & \textbf{1.066} / \textbf{1.059}
+  & 34.7 [28.0,\,42.0] / 28.3 [22.1,\,35.5]
+  & 91.6 [86.2,\,95.0] / 89.0 [83.1,\,93.0] \\
+\Bek{} v5 (adaptive) & 1.293 / 1.294
+  & \textbf{27.2} [21.1,\,34.2] / \textbf{23.1} [17.5,\,29.9]
+  & 85.8 [79.4,\,90.4] / 83.2 [76.6,\,88.3] \\
+silero VAD & 2.020 / 2.105
+  & 69.9 [62.7,\,76.3] / 63.6 [56.2,\,70.4]
+  & 98.7 [95.4,\,99.6] / 98.7 [95.4,\,99.6] \\
+TEN VAD & 1.829 / 2.030
+  & 97.7 [94.2,\,99.1] / 74.6 [67.6,\,80.5]
+  & \textbf{99.4} [96.4,\,99.9] / \textbf{97.4} [93.6,\,99.0] \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Why phone is not worse than clean.}
+A reader should stop at $1.059$ (phone) $<1.066$ (clean). The $8$\,kHz
+band-limiting does not help the model; it makes the whole trigger curve more
+conservative, so \Bek{} stops slightly less often. That shows up as marginally
+less overlap \emph{and}, in the same direction, fewer backchannel
+false-interrupts ($34.7\rightarrow28.3\%$) --- at the cost of recall
+($91.6\rightarrow89.0\%$). All three move consistently with one shift of the
+operating point, which is why we read them as one effect rather than three.
+The same pattern holds for v5 and for silero's backchannel column.
+
+\paragraph{Reading the table.}
+TEN's $99.4\%$ recall is bought with $97.7\%$ backchannel false-interrupts ---
+in effect, stopping whenever there is sound. \Bek{} is $1/1.72$ of TEN and
+$1/1.90$ of silero on overlap at the v2-A operating point, and the recall
+intervals do not overlap in the direction that matters: $91.6\%$
+$[86.2,95.0]$ against silero's $98.7\%$ $[95.4,99.6]$ --- the VADs genuinely
+detect more, and we do not claim otherwise.
+
+The instructive comparison is TEN versus silero. They sit within one point of
+each other on recall ($99.4$ vs $98.7$) but $28$ points apart on
+false-interrupts ($97.7$ vs $69.9$), and \emph{neither column predicts their
+overlap ordering}: TEN is better on overlap ($1.829$ vs $2.020$) despite being
+far worse on false-interrupts, because at this operating point its faster
+trigger buys back more held-floor time than its extra false stops cost. The
+ordering even flips with channel --- on phone the two converge ($2.030$ vs
+$2.105$) as the $8$\,k band dulls the soft backchannels that TEN was firing on.
+This is why we report \Cref{eq:overlap}: recall and false-interrupt rate are
+two faces of one operating-point choice, and only a metric that prices a
+wrongly-held floor and a late stop in the same unit can order these systems at
+all.
+
+\paragraph{English reference point (different corpus, not a table row).}
+On duplex-cue natural English dialogue ($n{=}976$ per condition $=776$
+backchannel $+\,200$ interruption), \Bek{} v2-A reaches $0.384/0.371\,\ovmin$
+with $62.4/63.0\%$ backchannel false-interrupts and $98.0/96.0\%$ recall.
+We quote it only to establish the order of magnitude that the Chinese numbers
+should be read against --- it is a \emph{different language, corpus and event
+set}, so it is deliberately kept out of \Cref{tab:main}. The gap it reveals is
+the subject of \Cref{sec:limits}(1): Chinese overlap is $1.066/0.384 =
+2.8\times$ the English figure.
+
+\paragraph{Same-benchmark reference point.}
+On FDB 1.0 \texttt{user\_interruption} \citep{fdbench} ($n{=}200\times$ two conditions), the \Bek{}
+decision layer reaches duck TOR $0.995$ with latency p50/p90 $0.427/0.995$\,s
+(clean) and $0.470/0.939$\,s (phone); stop TOR $0.975/0.985$. Nemotron
+VoiceChat-11B \citep{nemotron} officially reports TOR $1.00$ at $480$\,ms on
+this benchmark, per its model card. \textbf{Caliber
+statement: these are not directly comparable} --- Nemotron's figure is
+end-to-end turn latency including speech generation, ours is decision-layer
+latency. We list it only as a same-benchmark reference.
+
+\paragraph{Telephone channel tiers.}
+Isolating codec, loss and reverberation: P-1 (GSM 06.10) gives $199/200$ recall
+at p90 $0.851$\,s; P-2 ($2\%$ and $5\%$ frame loss) both give $200/200$ at
+$0.483$/$0.499$\,s. Degradation ordering is codec $>$ loss $>$ channel noise
+floor. \textbf{This does not contradict \Cref{fig:duckstop}}, where $5\%$ loss
+is where the stop tier first fails: that figure measures \emph{echo
+self-interruption} (the agent stopping for its own voice, $n{=}298$ echo
+trials), whereas $200/200$ here is \emph{true-interrupt recall} on real user
+speech ($n{=}200$). Packet loss leaves genuine interruptions easy to detect
+while tearing the correlation that distinguishes echo from speech --- the two
+measurements move independently and must not be read as one. The primary metric is nearly unharmed across tiers
+($0.400$ / $0.383$ / $0.379$ vs clean $0.384\,\ovmin$): p90 tail damage has
+limited effect on cumulative overlap.
+
+\paragraph{Real-time behaviour.}
+Three figures, three calibers --- they are not in conflict and we state each
+explicitly. (i) \emph{Single-block inference}, full push path measured in
+isolation: $115.4$\,ms on one CPU thread, $73.0$\,ms on GPU, against a
+$192$\,ms block budget. (ii) \emph{Deployed tick} p90 $88.9$\,ms, measured in
+the LiveKit live environment over a 5-minute continuous call ($n{=}1567$,
+lag drift $-0.01$\,s); across $50$ sampled calls the per-call tick p90 has
+median $93.0$\,ms and worst case $107.8$\,ms. This runs on GPU, so it should
+be read against (i)'s GPU figure of $73.0$\,ms, not its CPU figure; the CPU
+number bounds a CPU-only deployment. (iii) \emph{End-to-end duck} p90 $0.588$\,s (clean), from user onset to
+audible attenuation, which includes transport and playback and is therefore
+the only one comparable to a product latency target.
+
+\subsection{What the baselines do and do not establish}\label{sec:ablation}
+
+\Cref{tab:main} compares \Bek{} against two general-purpose VADs. That
+comparison shows the \emph{system} is better on the primary metric; by itself
+it does not isolate \emph{which} design choice earns the margin, because
+\Bek{} also differs in training data and in having a second input. We separate
+what we have measured from what we have not.
+
+\paragraph{Second input (echo reference) --- measured.}
+Zeroing the agent reference channel while holding everything else fixed
+collapses the model's echo discrimination: on an $n{=}8$ probe during
+development, peak $P(\text{interrupt})$ inside echo windows fell from
+$0.47$--$0.81$ (both inputs) to $0.05$--$0.10$ (reference zeroed), and
+attenuating the echo to $-35$\,dB still triggered at $0.46$--$0.76$. The
+deployed consequence is the $7/298\rightarrow0/298$ figure above. This probe
+used an earlier checkpoint and a small sample; a full ablation on the current
+head is in progress and is not claimed here.
+
+\paragraph{Causality cost --- partially measured.}
+Our own whole-clip predecessor (8\,s four-way classification) reached
+$0.697$ end-of-turn recall with $0.235$ false-cut rate on $0$--$0.6$\,s holds
+--- the behaviour that motivated the causal redesign. It is not a controlled
+ablation: it differs in head architecture and training recipe, not only in
+causality. We therefore cite it as motivation, not as a quantification of what
+causality costs.
+
+\paragraph{Training-data confound --- not yet controlled.}
+The baselines run at their stock operating points (threshold $0.5$, $1.2$\,s
+hangover), which is not the strongest form of the comparison: a VAD whose
+threshold and hangover were tuned on \emph{our} event set might close part of
+the gap. Until that grid search is reported, \Cref{tab:main} should be read as
+``\Bek{} beats off-the-shelf VAD configurations,'' not as ``this architecture
+is necessary.'' We consider this the main open weakness of the present
+evaluation.
+
+\section{Threshold configurability is a requirement}\label{sec:twogate}
+
+A decision layer ships into scenes with very different interjection densities.
+We test two: a 30\,s excerpt of the Chinese cross-talk comedy (\emph{xiangsheng})
+\emph{Xue Diantai}, in which the straight man interjects every $2.3$\,s and
+\emph{never once} claims the floor (13 hand-annotated points); and the
+MagicData call-centre set above.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.74\textwidth]{figures/fig2_two_gate.pdf}
+  \caption{Each green point is one fixed threshold swept $0.35\rightarrow0.90$.
+  The shaded corner is the region passing both gates (xiangsheng false stops
+  $\leq 2$ \emph{and} MagicData recall $\geq 80\%$). \textbf{The fixed-threshold
+  curve never enters it.} The v5 controller --- density feedback, no training,
+  no new parameters learned from data --- does, at 1 false stop and $85.8\%$
+  recall (5 repeats all give 1).}
+  \label{fig:twogate}
+\end{figure}
+
+This is the argument for configurability being a genuine engineering
+requirement rather than a symptom of overfitting, in the same sense that
+confidence and NMS thresholds are requirements for an object detector: the
+two scenes are separable in the model's own statistics, so moving the operating
+point slides along a real curve rather than exploiting noise.
+
+\paragraph{How strong is this evidence?}
+Weaker than the figure looks, and we state the limit rather than let a reader
+find it. The xiangsheng side is \emph{one} 30\,s excerpt with 13 annotated
+points; the gate-1 axis therefore rests on a single piece of material, and
+counts of 11 versus 2 false stops carry wide intervals at that scale. What the
+figure does establish is the \emph{monotone trade}: across six thresholds,
+every reduction in xiangsheng false stops costs MagicData recall
+($11/91.6\%\rightarrow0/47.1\%$), with no fixed point in the corner. That
+trade is a property of the $328$-event MagicData axis and does not depend on
+the comedy excerpt's sample size. The claim we are entitled to is ``over
+these two scenes, no fixed point clears both, and an online regulator does'' ---
+not a general law. Extending to additional scenes of differing interjection
+density, and reporting a Pareto front over them, is the obvious next
+experiment and we have not run it.
+
+\paragraph{What the controller is --- and is not.}
+A density-feedback loop on \Bek{}'s own trigger stream: high recent trigger
+density raises the threshold, low density returns it to base. It has no access
+to labels and requires no gradient training, and it clamps to
+$[\text{base},\,\text{thr}_{\max}]$ so low-density scenes remain bit-identical
+to the fixed operating point.
+
+We want to be precise about what this does \emph{not} mean. The controller has
+four hyper-parameters we chose (base $0.35$, $\text{thr}_{\max}$, proportional
+gain, and a stop-event kick term), and its base coincides with a point on the
+very curve of \Cref{fig:twogate}. Functionally it moves the operating point
+within $[0.35,\,\text{thr}_{\max}]$ online. So the honest claim is
+\emph{``an online, label-free operating-point regulator, and evidence that no
+single static point suffices''} --- not ``free'' and not hyper-parameter-less.
+Its advantage over the static points is that it needs no per-scene
+recalibration from labelled data, not that it needs no design choices.
+
+\paragraph{A third domain, and a negative result.}
+We added EmiliaDuplex (217 two-channel Chinese sessions) as a third test bed.
+Out of the box, v5 gives $69.0$/$76.1\%$ recall and $17.4$/$16.9\%$ false
+interrupts --- more conservative than on MagicData. We also tested a prosodic
+extension (modulating the threshold by syllable rate), which improves the
+MagicData primary metric by $6.3\%$ with recall unchanged, but \textbf{does not
+transfer}: its calibration constant was set from MagicData speaking rates, and
+EmiliaDuplex runs about one syllable per second faster, degrading the term into
+a global threshold shift. We report it as a negative transfer result and do not
+ship it as default.
+
+If a global shift is indeed the whole failure mode, then replacing the
+absolute constant with a per-segment relative normalisation (dividing by the
+locally estimated speaking rate) should recover the gain. \textbf{We did not
+run that experiment}; we flag it as the natural repair and leave it as future
+work rather than claim the mechanism is fully characterised.
+
+\section{Failures and boundaries}\label{sec:limits}
+
+We place this before the conclusion because we hold that a system with located
+failures is the deployable kind. Each entry carries a number, a mechanism, and
+an owner.
+
+\paragraph{(1) Chinese short-interrupt gap (delivery-level).}
+On MagicData, recall is $91.6/89.0\%$ against $98.0/96.0\%$ in English, and
+overlap is $2.8\times$ the English figure. Frame-level dumps of all 30 misses
+(20 events in union) split three ways: \textbf{(a) never crosses threshold,
+$55\%$} (peak $P$ $0.12$--$0.32$ against a hit-group median of $0.93$ --- the
+two groups are almost disjoint, so this is a training-distribution gap);
+\textbf{(b) crosses but late, $25\%$} ($0.12$--$0.31$\,s past the scoring
+window --- a Chinese response-slope effect); and $20\%$ caliber artefacts
+(onset alignment, start-of-playback guard). Lowering the threshold
+$0.35\rightarrow0.15$ recovers $9/13$ but shifts the whole operating point, so
+backchannel and bystander false positives rise together; we decline to report
+that as a positive result. Corrected for the caliber artefacts, the true
+ceiling is roughly $93$--$95\%$. The fix is additional Chinese data and a
+head-only retrain; we did not do it.
+
+\paragraph{(2) GSM codec breaks the latency line.}
+duck p90 $0.851$\,s against $0.467$\,s at P-0 phone, recall still $199/200$.
+Real AMR (rate adaptation, DTX) behaves differently and is untested.
+
+\paragraph{(3) Bystander acoustic-isomorphism floor.}
+Babble false positives $44.98\%$; the \texttt{talking\_to\_other}
+condition triggers stop $100\%$ of the time by design, since stop does not
+consult speaker identity.
+The entire ``should I heed this'' chain lives downstream, on soft fields
+(operating-point FPR $3.7\%$ clean / $12.1\%$ phone) plus the text layer.
+
+\paragraph{(4) Backchannel false interrupts, the price of decoupling.}
+On natural backchannels, duck-caliber false interrupts are $62.4/63.0\%$
+(English). Text-layer arbitration restores product trust but \emph{loses on the
+primary metric}: re-overlap from wrongly retracted interruptions exceeds the
+gain. At $X{=}0.7$\,s the text layer usually cannot answer in time (oracle
+$18.4\%$, real ASR $37.8\%$).
+
+\paragraph{(5) Cells simulation cannot reach.}
+Carrier-side AEC residual behaviour; real PSTN one-way delay and jitter
+distributions (the WebRTC transport floor of $0.263$--$0.669$\,s is known, PSTN
+is not); and real AMR encoding, for which we substituted GSM 06.10 as a lossy
+approximation. These require a live SIP trunk and are out of scope here.
+
+\section{Reproducibility}
+
+A single entry point, \texttt{eval/run\_final.sh}, regenerates the offline KPI
+tables; every cell traces to a result JSON. The decision head (BekHead,
+4.8\,MB) is released under \textbf{CC BY 4.0}; implementation and reproduction
+code under \textbf{Apache-2.0}. The speech encoder is not redistributed and
+must be supplied by the user. English baselines use open data; the Chinese
+baseline (MagicData) is research-licensed and is not redistributed --- the
+event protocol and labelling scripts are open so the tables can be regenerated
+from a local copy.
+
+\section*{Limitations}
+
+\Cref{sec:limits} enumerates measured failures; this section states the limits
+of the study design itself. (i) The ablation set is incomplete
+(\Cref{sec:ablation}): the training-data confound is not controlled, so the
+margin over VAD baselines is not attributed to any single design choice.
+(ii) The configurability claim rests on two scenes, one of which is a single
+30\,s excerpt with 13 annotation points (\Cref{sec:twogate}). (iii) All
+telephone-channel results are simulated; no live PSTN/SIP trunk was used, so
+carrier-side AEC, real jitter and real AMR remain untested. (iv) The Chinese
+evaluation corpus is research-licensed and not redistributable, so our
+Chinese table can be regenerated only by parties who obtain it independently.
+(v) Event counts are modest ($n{=}328$ Chinese, $n{=}155$ interruptions), and
+differences below roughly two points fall inside the Wilson intervals we
+report.
+
+\section*{Ethical considerations}
+
+\Bek{} decides when a voice agent stops talking; it does not transcribe,
+store, or interpret content, and it holds no more than a few seconds of audio.
+One design choice is worth making explicit: the head consumes a speaker
+enrolment clip and emits speaker-similarity as a \emph{soft field} that never
+gates the decision (\Cref{sec:limits}(3)). This keeps voice-identity
+inference out of the acoustic control path, but any downstream component that
+consumes those fields inherits the usual obligations around biometric data.
+A second consideration is distributional: the released head was trained
+predominantly on English material, and \Cref{sec:limits}(1) quantifies the
+resulting Chinese deficit rather than averaging it away. Deployments in other
+languages should expect a comparable gap and measure it before shipping.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\section*{Scope statement}
+
+This paper makes no claim about end-to-end or omni-modal speech models; that is
+a different architecture serving a different deployment, and we do not compare
+against it. Qwen-Audio-Jev is prior work on the same route, and \Bek{} is its
+causal streaming specialisation for telephony. The Nemotron figure is a
+same-benchmark reference under an explicitly different caliber, not a
+competitive claim.
+
+\end{document}

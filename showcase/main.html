@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Bek — VAD / turn-taking 真的需要 System 2 吗？</title>
+<style>
+  :root { --bg:#111418; --fg:#d7dde4; --dim:#8a94a3; --acc:#5aa9e6; --ok:#4cc38a;
+          --bad:#e0655a; --warn:#e0b45a; --panel:#161c24; --edge:#2c3a4a; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:13px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;
+         display:flex; flex-direction:column; overflow:hidden; }
+  header { padding:10px 18px 8px; border-bottom:1px solid var(--edge);
+           display:flex; align-items:baseline; gap:16px; flex:none; }
+  h1 { font-size:19px; margin:0; font-weight:700; }
+  h1 em { color:var(--acc); font-style:normal; }
+  .sub { color:var(--dim); font-size:12px; }
+  #ctrls { margin-left:auto; display:flex; gap:8px; align-items:center; }
+  #ctrls button { background:#1d2630; color:var(--fg); border:1px solid var(--edge);
+                  border-radius:6px; padding:4px 12px; cursor:pointer; font-size:12px; }
+  #ctrls button.on { background:var(--acc); color:#0b1118; border-color:var(--acc); }
+  main { flex:1; display:flex; gap:12px; padding:10px 14px; min-height:0; }
+  .pane { background:var(--panel); border:1px solid var(--edge); border-radius:10px;
+          display:flex; flex-direction:column; min-width:0; }
+  .pane .hd { padding:8px 12px 4px; font-weight:600; font-size:13px;
+              display:flex; align-items:baseline; gap:10px; }
+  .pane .hd .tag { font-weight:400; color:var(--dim); font-size:11px; }
+  #paneL, #paneR { flex:1 1 0; }
+  #paneC { flex:0 0 330px; }
+  #side  { flex:0 0 250px; }
+  .tl { flex:1; margin:4px 10px 8px; min-height:0; }
+  .seg { display:flex; gap:6px; padding:0 12px 6px; }
+  .seg button { flex:1; background:#1d2630; color:var(--dim); border:1px solid var(--edge);
+                border-radius:6px; padding:3px 0; cursor:pointer; font-size:11px; }
+  .seg button.on { color:#0b1118; background:var(--acc); border-color:var(--acc); }
+  #arch { flex:1; margin:6px 10px 10px; border-radius:8px; min-height:0;
+          background:#0c0f13; border:1px solid #232a33; }
+  #archFallback { display:none; padding:14px; color:var(--dim); font-size:11px;
+                  line-height:2; }
+  #side .meter { padding:8px 12px 2px; }
+  .meter .k { color:var(--dim); font-size:11px; }
+  .meter .v { font-size:17px; font-weight:700; margin-right:6px; }
+  .meter .v small { font-size:11px; font-weight:400; color:var(--dim); }
+  .meter .note { color:var(--dim); font-size:10px; }
+  .duo { display:flex; gap:10px; }
+  .duo > div { flex:1; }
+  .bar { height:5px; border-radius:3px; background:#232a33; margin-top:3px; overflow:hidden; }
+  .bar i { display:block; height:100%; background:var(--acc); }
+  .bar i.l { background:var(--bad); }
+  footer { flex:none; border-top:1px solid var(--edge); padding:6px 18px;
+           color:var(--dim); font-size:11px; display:flex; gap:22px; flex-wrap:wrap; }
+  footer b { color:var(--fg); font-weight:600; }
+  #liveov { font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+  <h1>VAD / turn-taking 真的需要 <em>System&nbsp;2</em> 吗？</h1>
+  <div class="sub">电话 agent 的音频 System&nbsp;1 决策层 · duck-then-stop · 同一段真实通话的左右对照
+    &nbsp;·&nbsp;<a href="arena.html" style="color:var(--dim)">arena 三方对照</a>
+    &nbsp;·&nbsp;<a href="index.html" style="color:var(--dim)">逐帧案例</a>
+    &nbsp;<a href="echo.html" style="color:var(--dim)">丢包三档</a>
+    &nbsp;<a href="internal.html" style="color:var(--dim)">内部动因页</a></div>
+  <div id="ctrls">
+    <button id="bPlay">▶ 播放</button>
+    <button class="spd" data-s="1">1×</button>
+    <button class="spd" data-s="2">2×</button>
+    <button class="spd" data-s="4">4×</button>
+  </div>
+</header>
+<main>
+  <div class="pane" id="paneL">
+    <div class="hd">传统 VAD 方案 <span class="tag" id="lName">silero v5 · 触发 + 1.2s 全额停播 · 无确认层</span></div>
+    <div class="seg">
+      <button id="bSil" class="on">silero</button><button id="bTen">TEN</button>
+    </div>
+    <canvas class="tl" id="cvL"></canvas>
+  </div>
+  <div class="pane" id="paneC">
+    <div class="hd">Bek 架构 <span class="tag">一次前向 · 只看历史</span></div>
+    <div id="arch"><div id="archFallback">（three.js 素材未就绪）<br>上行 16k + agent TTS 第二路 → 流式 AEC → SenseVoice 编码器（冻结）+ 韵律 →<br>BekHead（GRU + 2×Transformer）→ P(interrupt) 每 60ms →<br>thr 0.35 <b>DUCK</b>（×0.3，即时）→ 确认窗 + 回声 Pearson 检查 → <b>STOP</b>（X=0.7s）</div></div>
+  </div>
+  <div class="pane" id="paneR">
+    <div class="hd">Bek v2 <span class="tag">duck（即时）→ stop（确认 + 回声检查，实测 X=0.7）</span></div>
+    <div class="seg">
+      <button id="bCln" class="on">clean</button><button id="bPhn">phone</button>
+    </div>
+    <canvas class="tl" id="cvR"></canvas>
+  </div>
+  <div class="pane" id="side">
+    <div class="hd">仪表 <span class="tag">全量 n=328（173 bc + 155 int）</span></div>
+    <div class="meter"><div class="k">重叠秒 / 分钟通话（主指标）</div>
+      <div class="duo"><div><span class="v" style="color:var(--bad)" id="mOvL">–</span><small id="mOvLn"></small></div>
+      <div><span class="v" style="color:var(--ok)" id="mOvR">–</span><small>右：Bek</small></div></div>
+      <div class="bar"><i class="l" id="barOvL"></i></div><div class="bar"><i id="barOvR"></i></div>
+    </div>
+    <div class="meter"><div class="k">附和误打断率（「嗯 / 对」不该停）</div>
+      <div class="duo"><div><span class="v" style="color:var(--bad)" id="mBcL">–</span><small id="mBcLn"></small></div>
+      <div><span class="v" style="color:var(--ok)" id="mBcR">–</span><small>右：Bek</small></div></div>
+      <div class="bar"><i class="l" id="barBcL"></i></div><div class="bar"><i id="barBcR"></i></div>
+    </div>
+    <div class="meter"><div class="k">真打断检出</div>
+      <div class="duo"><div><span class="v" id="mInL">–</span><small id="mInLn"></small></div>
+      <div><span class="v" id="mInR">–</span><small>右：Bek</small></div></div>
+    </div>
+    <div class="meter"><div class="k">决策层 tick（实环 p90）</div>
+      <div class="duo"><div><span class="v">–</span><small>左：基线未测</small></div>
+      <div><span class="v" id="mTick">–</span><small>右：Bek</small></div></div>
+    </div>
+    <div class="meter"><div class="k">本窗累计重叠（随播放演示计算）</div>
+      <div class="duo"><div><span class="v" style="color:var(--bad)" id="liveL">0.00<small> s</small></span></div>
+      <div><span class="v" style="color:var(--ok)" id="liveR">0.00<small> s</small></span></div></div>
+      <div class="note">左侧按停播前全额计，右侧 duck 后 ×0.3、stop 后 0（部署口径）</div>
+    </div>
+    <div class="meter"><div class="k">本窗事件判定（随播放累计）</div>
+      <div class="duo"><div><span class="v" style="font-size:13px" id="liveEvL">–</span></div>
+      <div><span class="v" style="font-size:13px" id="liveEvR">–</span></div></div>
+      <div class="note">附和误打断 x/5 · 真打断检出 x/1（左 = 当前基线，右 = Bek）</div>
+    </div>
+    <div class="meter"><div class="k">当前档位</div>
+      <div><span class="v" style="font-size:13px" id="mMode">clean · silero vs Bek</span></div>
+      <div class="note">音频与全部事件同源重放，切档只换信道仿真与系统</div>
+    </div>
+  </div>
+</main>
+<footer>
+  <div><b>① 数据来源</b>：左右时序逐事件取自实测行 <code>results/m5_magicdata_{bek,baseline_silero,baseline_ten}_{clean,phone}.jsonl</code>（id 对齐，本窗 6 事件：304.549 / 306.77 / 324.169 / 325.789 / 331.729 / 336.229）。</div>
+  <div><b>② 左侧为实测非编排</b>：基线触发时刻 = 行内 <code>ducks</code> 字段，停播 = 触发 + <code>baseline.lag</code> 1.2s；Bek 侧 <code>ducks/stops</code> 均为跑批原值。</div>
+  <div><b>③ 许可</b>：音频与转录来自 MagicData-zh-multistream，限学术研究、禁止商用，仅作演示，不进交付物。</div>
+  <div><b>④ 典型片段注记</b>：331.7s「我理解，我能明白你的意思」为 1.9s 长附和，Bek 亦停播（v2 解耦说话人门的已知代价，见 BEK-REPORT §2）；336.2s 真打断双方均停，基线全额滞后 1.2s，Bek 为 duck 后 0.7s 确认。音频 = m5 协议单次重放（agent TTS 轨取窗内首事件参数）。</div>
+</footer>
+<audio id="av" src="data/main_clean.wav" preload="auto"></audio>
+<script src="main_data.js"></script>
+<script src="vendor/three.min.js"></script>
+<script>
+/* ---------- 状态 ---------- */
+const S = { cond:"clean", base:"silero", playing:false };
+const evByT0 = {}; MAIN.events.forEach(e => evByT0[e.t0] = e);
+const sys = k => MAIN.sys[`${k}.${S.cond}`] || {ducks:[],stops:[]};
+
+/* ---------- 侧栏仪表 ---------- */
+function meters(){
+  const c = S.cond === "clean" ? 0 : 1;
+  const L = MAIN.kpi[S.base], R = MAIN.kpi.bek;
+  const set = (id, v, unit) => { const el = document.getElementById(id);
+    el.innerHTML = v + `<small> ${unit}</small>`; };
+  set("mOvL", L.ov[c].toFixed(3), "s/m"); set("mOvR", R.ov[c].toFixed(3), "s/m");
+  set("mBcL", L.bc[c].toFixed(1), "%");  set("mBcR", R.bc[c].toFixed(1), "%");
+  set("mInL", L.int[c].toFixed(1), "%");  set("mInR", R.int[c].toFixed(1), "%");
+  set("mTick", MAIN.tick_ms.toFixed(1), "ms");
+  document.getElementById("mOvLn").textContent = `左：${S.base}`;
+  document.getElementById("mBcLn").textContent = `左：${S.base}`;
+  document.getElementById("mInLn").textContent = `左：${S.base}`;
+  document.getElementById("barOvL").style.width = L.ov[c]/2.4*100 + "%";
+  document.getElementById("barOvR").style.width = R.ov[c]/2.4*100 + "%";
+  document.getElementById("barBcL").style.width = L.bc[c] + "%";
+  document.getElementById("barBcR").style.width = R.bc[c] + "%";
+  document.getElementById("mMode").textContent = `${S.cond} · ${S.base} vs Bek`;
+  document.getElementById("lName").textContent =
+    `${S.base === "silero" ? "silero v5" : "TEN VAD"} · 触发 + 1.2s 全额停播 · 无确认层`;
+}
+
+/* ---------- 每段 agent 话语的截断状态（左/右两套） ---------- */
+function utterStates(side){          // side = "L"（基线）| "R"（Bek）
+  const out = [];
+  for (const [a, b] of MAIN.agent_segs){
+    const t = u => u >= a && u < b;
+    let duck = null, stop = null;
+    if (side === "L"){
+      const trigs = sys(S.base).ducks.filter(m => t(m.t)).map(m => m.t + MAIN.lag);
+      stop = trigs.length ? Math.min(...trigs) : null;
+    } else {
+      duck = sys("bek").ducks.filter(m => t(m.t)).map(m => m.t).sort((x,y)=>x-y)[0] ?? null;
+      stop = sys("bek").stops.filter(m => t(m.t)).map(m => m.t).sort((x,y)=>x-y)[0] ?? null;
+    }
+    out.push({a, b, duck, stop});
+  }
+  return out;
+}
+function residual(side, time){       // time 处 agent 播放残余（1 / 0.3 / 0）
+  for (const u of utterStates(side)){
+    if (time >= u.a && time < u.b){
+      if (u.stop != null && time >= u.stop) return 0;
+      if (side === "R" && u.duck != null && time >= u.duck) return 0.3;
+      return 1;
+    }
+  }
+  return 0;                          // gap
+}
+const userActive = t => MAIN.user_segs.some(s => t >= s.a && t < s.b) ? 1 : 0;
+
+/* ---------- 画布 ---------- */
+function drawTL(cv, side){
+  const dpr = devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  cv.width = W*dpr; cv.height = H*dpr;
+  const ctx = cv.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0);
+  const X = t => (t - MAIN.w0) / MAIN.dur * (W - 16) + 8;
+  const t0 = MAIN.w0, t1 = MAIN.w0 + MAIN.dur;
+  ctx.clearRect(0, 0, W, H);
+  const yA0 = 14, yA1 = 44;                       // agent 话语带
+  const yU0 = 66, yU1 = H - 26;                   // 用户气泡带
+
+  /* agent 话语 + 截断着色 */
+  const us = utterStates(side);
+  for (const u of us){
+    const x0 = X(Math.max(u.a, t0)), x1 = X(Math.min(u.b, t1));
+    ctx.fillStyle = "#31405280";
+    ctx.fillRect(x0, yA0, x1 - x0, yA1 - yA0);
+    if (u.stop != null){                          // 停播后：斜纹 + 变暗
+      const xs = X(Math.min(u.stop, t1));
+      ctx.save(); ctx.beginPath(); ctx.rect(xs, yA0, x1 - xs, yA1 - yA0); ctx.clip();
+      ctx.fillStyle = "rgba(224,101,90,.14)";
+      ctx.fillRect(xs, yA0, x1 - xs, yA1 - yA0);
+      ctx.strokeStyle = "rgba(224,101,90,.55)"; ctx.lineWidth = 1;
+      for (let x = xs - (yA1-yA0); x < x1; x += 7){
+        ctx.beginPath(); ctx.moveTo(x, yA1); ctx.lineTo(x + (yA1-yA0), yA0); ctx.stroke();
+      }
+      ctx.restore();
+    } else if (side === "R" && u.duck != null){  // duck 中：×0.3 浅黄
+      const xd = X(Math.min(u.duck, t1));
+      ctx.fillStyle = "rgba(224,180,90,.12)";
+      ctx.fillRect(xd, yA0, x1 - xd, yA1 - yA0);
+    }
+  }
+
+  /* 用户气泡（TXT 转录；与 agent 重叠 → 红框；播放中重叠 → 红底） */
+  for (const s of MAIN.user_segs){
+    const x0 = X(Math.max(s.a, t0)), x1 = X(Math.min(s.b, t1));
+    const w = Math.max(x1 - x0, 66), h = Math.min(46, yU1 - yU0);
+    const ovAgent = MAIN.agent_segs.some(([a, b]) => s.b > a && s.a < b);
+    const live = S.playing && curT() >= s.a && curT() < s.b;
+    ctx.beginPath(); ctx.roundRect(x0, yU0, w, h, 7);
+    ctx.fillStyle = live && ovAgent ? "rgba(224,101,90,.30)" : "#1b232e";
+    ctx.fill();
+    ctx.strokeStyle = ovAgent ? "var(--bad)" : "#3a4b5f";
+    ctx.strokeStyle = ovAgent ? "#e0655a" : "#3a4b5f"; ctx.lineWidth = ovAgent ? 1.6 : 1;
+    ctx.stroke(); ctx.lineWidth = 1;
+    ctx.fillStyle = "#c7d1dc"; ctx.font = "11px sans-serif";
+    const txt = s.text.length > 14 ? s.text.slice(0, 13) + "…" : s.text;
+    ctx.fillText(txt, x0 + 7, yU0 + h/2 + 4, w - 12);
+  }
+
+  /* 事件刻度（bc / int） */
+  ctx.font = "10px sans-serif";
+  for (const e of MAIN.events){
+    const x = X(e.t0);
+    ctx.strokeStyle = "#3a4b5f"; ctx.setLineDash([2,3]);
+    ctx.beginPath(); ctx.moveTo(x, yA0 - 4); ctx.lineTo(x, yU1 + 12); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = e.label === "interruption" ? "#e0655a" : "#8a94a3";
+    ctx.fillText(e.label === "interruption" ? "真打断" : "附和", x + 3, yU1 + 22);
+  }
+
+  /* 触发 / 停播标记 */
+  const mk = (t, color, up, label) => {
+    const x = X(t), y = 52 + (up ? 0 : 9);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, y + (up ? 6 : 0)); ctx.lineTo(x - 4.5, y + (up ? -3 : 9));
+    ctx.lineTo(x + 4.5, y + (up ? -3 : 9)); ctx.closePath(); ctx.fill();
+  };
+  if (side === "L"){
+    for (const m of sys(S.base).ducks){
+      mk(m.t, "#e0b45a", true);
+      mk(m.t + MAIN.lag, "#e0655a", false);
+    }
+  } else {
+    for (const m of sys("bek").ducks) mk(m.t, "#e0b45a", true);
+    for (const m of sys("bek").stops) mk(m.t, "#e0655a", false);
+  }
+  ctx.fillStyle = "#e0b45a"; ctx.fillText("▽ 触发 / duck", 8, 52);
+  ctx.fillStyle = "#e0655a"; ctx.fillText("▽ 停播", 88, 52);
+  if (side === "L"){ ctx.fillStyle = "#8a94a3";
+    ctx.fillText("（停播 = 触发 + 1.2s 全额 lag）", 132, 52); }
+  else { ctx.fillStyle = "#8a94a3"; ctx.fillText("（stop = duck + 0.7s 确认）", 132, 52); }
+
+  /* 播放头 */
+  if (curT() > t0){
+    ctx.strokeStyle = "#5aa9e6"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(X(curT()), 6); ctx.lineTo(X(curT()), H - 6); ctx.stroke();
+    ctx.lineWidth = 1;
+  }
+}
+
+/* ---------- 播放 ---------- */
+const av = document.getElementById("av");
+const curT = () => MAIN.w0 + av.currentTime;
+let accL = 0, accR = 0, lastT = null;
+function evStopped(side, n){        // 事件 n 是否被该侧停播（标记带事件号）
+  if (side === "L") return sys(S.base).ducks.some(m => m.ev === n);
+  return sys("bek").stops.some(m => m.ev === n);
+}
+function tick(){
+  const t = curT();
+  if (S.playing && lastT != null && !av.paused){
+    const dt = (av.currentTime - lastT);          // 已含倍速
+    if (userActive(t)){
+      accL += residual("L", t) * dt;
+      accR += residual("R", t) * dt;
+    }
+    document.getElementById("liveL").innerHTML = accL.toFixed(2) + "<small> s</small>";
+    document.getElementById("liveR").innerHTML = accR.toFixed(2) + "<small> s</small>";
+    const bc = [0, 1, 2, 3, 4], int = [5];        // 本窗 5 附和 + 1 真打断
+    const cnt = side => {
+      const done = n => MAIN.events[n].t0 + 2.5 <= t;
+      const b = bc.filter(n => done(n) && evStopped(side, n)).length;
+      const i = int.filter(n => done(n) && evStopped(side, n)).length;
+      return `${b}/5 · ${i}/1`;
+    };
+    document.getElementById("liveEvL").textContent = cnt("L");
+    document.getElementById("liveEvR").textContent = cnt("R");
+  }
+  lastT = av.paused ? null : av.currentTime;
+  drawTL(document.getElementById("cvL"), "L");
+  drawTL(document.getElementById("cvR"), "R");
+  requestAnimationFrame(tick);
+}
+const bPlay = document.getElementById("bPlay");
+bPlay.onclick = () => {
+  if (av.paused){ if (av.ended){ av.currentTime = 0; accL = accR = 0; } av.play(); }
+  else av.pause();
+};
+av.onplay = () => { S.playing = true; bPlay.textContent = "⏸ 暂停"; };
+av.onpause = () => { S.playing = false; bPlay.textContent = "▶ 播放"; };
+document.querySelectorAll(".spd").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".spd").forEach(x => x.classList.remove("on"));
+  b.classList.add("on"); av.playbackRate = +b.dataset.s;
+});
+
+/* ---------- 档位切换 ---------- */
+document.getElementById("bSil").onclick = () => { S.base = "silero"; syncSeg(); meters(); };
+document.getElementById("bTen").onclick = () => { S.base = "ten"; syncSeg(); meters(); };
+document.getElementById("bCln").onclick = () => swapCond("clean");
+document.getElementById("bPhn").onclick = () => swapCond("phone");
+function syncSeg(){
+  document.getElementById("bSil").classList.toggle("on", S.base === "silero");
+  document.getElementById("bTen").classList.toggle("on", S.base === "ten");
+}
+function swapCond(c){
+  if (c === S.cond) return;
+  S.cond = c;
+  document.getElementById("bCln").classList.toggle("on", c === "clean");
+  document.getElementById("bPhn").classList.toggle("on", c === "phone");
+  const t = av.currentTime;
+  av.src = `data/main_${c}.wav`; av.load(); av.currentTime = t;
+  meters();
+}
+
+/* ---------- 3D 架构（three.js，vendor 本地，离线可开） ---------- */
+(function arch(){
+  const el = document.getElementById("arch");
+  if (!window.THREE){ document.getElementById("archFallback").style.display = "block"; return; }
+  const W = () => el.clientWidth, H = () => el.clientHeight;
+  const rend = new THREE.WebGLRenderer({antialias:true});
+  rend.setPixelRatio(devicePixelRatio || 1);
+  el.appendChild(rend.domElement);
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(42, 1, .1, 100);
+  cam.position.set(0, 2.2, 11.5);
+  const amb = new THREE.AmbientLight(0xffffff, .55); scene.add(amb);
+  const dl = new THREE.DirectionalLight(0xffffff, .9); dl.position.set(4, 6, 6); scene.add(dl);
+
+  const lbl = (txt, color="#d7dde4") => {         // 文字贴图
+    const c = document.createElement("canvas"); c.width = 256; c.height = 64;
+    const x = c.getContext("2d");
+    x.fillStyle = "rgba(0,0,0,0)"; x.clearRect(0,0,256,64);
+    x.font = "600 26px sans-serif"; x.fillStyle = color;
+    x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(txt, 128, 32);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c), transparent:true}));
+    sp.scale.set(2.6, .65, 1); return sp;
+  };
+  const box = (w, h, d, color, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({color, roughness:.45, metalness:.15}));
+    m.position.set(x, y, z); scene.add(m); return m;
+  };
+  const edge = (a, b, color=0x5aa9e6) => {
+    const g = new THREE.BufferGeometry().setFromPoints([a, b]);
+    scene.add(new THREE.Line(g, new THREE.LineBasicMaterial({color})));
+  };
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+
+  // 左列输入，中列特征/头，右列输出
+  box(1.7, .8, .8, 0x2c3a4a, -4.2, 1.5, 0);   // 上行
+  box(1.7, .8, .8, 0x2c3a4a, -4.2, -0.2, 0);  // agent TTS
+  box(1.2, 1.2, 1.2, 0x244b66, -1.6, -0.2, 0);// AEC
+  box(1.4, 1.4, 1.4, 0x2e5d52, 0.9, -0.2, 0);  // 编码器（冻结）
+  box(1.5, 1.9, 1.5, 0x8a5f2e, 3.2, -0.2, 0);  // BekHead
+  box(1.2, .7, .7, 0x6e4b4b, 5.9, 0.9, 0);     // DUCK
+  box(1.2, .7, .7, 0x6e4b4b, 5.9, -1.1, 0);     // STOP
+  const L = [
+    ["上行 16k", 0xd7dde4, -4.2, 2.15, 0], ["agent TTS 第二路", 0xd7dde4, -4.2, .45, 0],
+    ["流式 AEC", 0x5aa9e6, -1.6, .9, 0], ["编码器·冻结", 0x4cc38a, .9, .9, 0],
+    ["BekHead", 0xe0b45a, 3.2, 1.3, 0], ["DUCK ×0.3", 0xe0655a, 5.9, 1.7, 0],
+    ["STOP", 0xe0655a, 5.9, -0.3, 0], ["P 每 60ms", 0x8a94a3, 4.55, .9, 0],
+  ];
+  L.forEach(([t, c, x, y, z]) => { const s = lbl(t, "#" + c.toString(16).padStart(6, "0")); s.position.set(x, y, z); scene.add(s); });
+  edge(V(-3.3, 1.5, 0), V(-2.3, -0.2, 0));
+  edge(V(-4.2, .2, 0), V(-2.2, -0.2, 0));
+  edge(V(-1.0, -0.2, 0), V(0.2, -0.2, 0));
+  edge(V(1.6, -0.2, 0), V(2.45, -0.2, 0));
+  edge(V(3.95, -0.2, 0), V(5.3, 0.9, 0), 0xe0b45a);
+  edge(V(3.95, -0.2, 0), V(5.3, -1.1, 0), 0xe0655a);
+  edge(V(4.0, -0.2, 0), V(4.55, -0.0, 0), 0x8a94a3);
+
+  let drag = null, ry = -0.4, rx = 0.25, vy = 0;
+  el.addEventListener("pointerdown", e => { drag = [e.clientX - ry*200, e.clientY - rx*200]; });
+  addEventListener("pointerup", () => drag = null);
+  addEventListener("pointermove", e => { if (!drag) return;
+    ry = (e.clientX - drag[0]) / 200; rx = Math.max(-1, Math.min(1, (e.clientY - drag[1]) / 200)); });
+  function loop(){
+    if (!drag) ry += 0.0018;
+    scene.rotation.set(rx, ry, 0);
+    rend.setSize(W(), H()); cam.aspect = W() / Math.max(1, H()); cam.updateProjectionMatrix();
+    rend.render(scene, cam);
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+
+/* ---------- 启动 ---------- */
+meters(); requestAnimationFrame(tick);
+</script>
+</body>
+</html>

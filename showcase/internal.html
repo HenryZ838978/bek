@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Bek 内部材料 — 动因叙事（证据分级版）</title>
+<style>
+  :root { --bg:#111418; --fg:#d7dde4; --dim:#8a94a3; --acc:#5aa9e6; --ok:#4cc38a;
+          --bad:#e0655a; --warn:#e0b45a; --ev0:#e0655a; --ev1:#e08a3c; --ev2:#5aa9e6; --ev3:#8a94a3; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:14px/1.6 "Segoe UI",system-ui,-apple-system,sans-serif; padding:24px 30px; }
+  .banner { background:#3a1420; border:1px solid #7a2838; color:#ff9b9b; border-radius:8px;
+            padding:10px 16px; font-weight:600; margin-bottom:18px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .sub { color:var(--dim); margin-bottom:18px; }
+  .claim { background:#161c24; border:1px solid #2c3a4a; border-radius:8px; padding:14px 18px;
+            margin-bottom:22px; max-width:920px; }
+  table { border-collapse:collapse; max-width:920px; font-size:13.5px; }
+  th, td { border:1px solid #232a33; padding:8px 12px; vertical-align:top; text-align:left; }
+  th { background:#161c24; font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; }
+  .ev { display:inline-block; font-size:11px; font-weight:700; padding:2px 8px; border-radius:4px;
+        color:#111; margin-right:6px; white-space:nowrap; }
+  .ev0 { background:var(--ev0); } .ev1 { background:var(--ev1); } .ev2 { background:var(--ev2); } .ev3 { background:var(--ev3); color:#d7dde4; }
+  .lvl { margin:22px 0 6px; font-size:15px; }
+  .lvl small { color:var(--dim); font-weight:400; }
+  .note { color:var(--dim); font-size:13px; max-width:920px; margin-top:16px; }
+  code { background:#1a2029; padding:1px 5px; border-radius:4px; font-size:12.5px; }
+</style>
+</head>
+<body>
+<div class="banner">INTERNAL — 内部决策材料，非对外交付物。若外流，本页每条均带证据等级标注，只是标注清楚的内部判断。</div>
+
+<h1>为什么走决策层切分（audio-Jev）路线 — 动因叙事</h1>
+<div class="sub">对内用（Henry / 内部决策）；对外 showcase 见 <a href="main.html" style="color:var(--acc)">main.html</a>（主 showcase）与 <a href="index.html" style="color:var(--dim)">index.html</a> / <a href="echo.html" style="color:var(--dim)">echo.html</a>（不含本页内容）。</div>
+
+<div class="claim">
+<b>叙事（一句话）</b>：E2E 全双工的瓶颈不在模型结构，在<b>真实双工数据工程</b>——
+seed-duplex 级的数据规模、标注与过程监控。没有那个能力，重训就是地狱：改一个
+行为要构造数据 + 重训整模型 + 重跑全套评测。Bek 走反方向——把决策层切出来，
+冻结编码器只训小头，<b>改行为只动一个阈值（一键可退）</b>：可分别更新、过程
+可观测、CPU 可跑。<br>
+<b>证据（都已在手）</b>：改回声行为 = 一个阈值 <code>ECHO_CORR_THR</code>（0.5–0.95
+全档 SI 零残留）；中文缺口 = 只重训决策头；29 例漏判可定位到单级；duck/stop
+两层分离在丢包下 68.5% vs 0%（单层会抢话 204 次，见 echo.html）。
+</div>
+
+<div class="lvl">仿真观察（R15/R16 口径：待真机验证，不构成产品缺陷声明——对外三件不含本条）</div>
+<div class="note">RIR 混响三档（RVB2014 真实房间脉冲卷积 agent 参照轨，−L dB/d s 混回，n=298/档）：SI stop
+<b>85.9–93.3%</b>（L25/d0.05、L25/d0.15、L15/d0.15），echo_check corr p50 从直达口径 0.124 抬到
+0.358–0.398——<b>进入真实语音相关性区间</b>，0.7 阈值判不出回声、降阈值不可行。混响越强越差
+（单调）。全链路从未接 SIP、无一次真机通话，这是 mock 仿真观察：<b>真机免提需先过运营商
+AEC 一道，是否复现待实测</b>。数字与机制、待测方向见 <code>bek/reference.md</code>。</div>
+
+<div class="lvl">证据分级表（H6 硬要求）</div>
+<table>
+<tr><th style="width:120px">等级</th><th style="width:260px">内容</th><th>我们的证据</th></tr>
+<tr><td><span class="ev ev0">实测</span>我们自己跑的</td>
+    <td>同类「benchmark 好 / 产线不可用」模式</td>
+    <td>T3PO 流式同传：句末滞后 0.21–0.44s 漂亮，真端到端 FFL p50 <b>18.7 vs 现链路 13.4s</b>，三模型抢 GPU 2–3×（memory <code>simt-candidates</code>；<b>注意：流式同传，不是全双工，模型类不同</b>）；<b>P-1 GSM 把 duck p90 0.467→0.851s 破线</b>（真实移动编解码吃掉 0.38s——任何只在 clean/G.711 报时延的系统都没测这格，BEK-REPORT §1d）</td></tr>
+<tr><td><span class="ev ev1">公开事实</span>可查证</td>
+    <td>复现门槛</td>
+    <td>MiniCPM-o SimulS2ST：CC-BY-NC 且作者运行时未开源；Redefining Machine SI（arXiv 2601.11002）无代码无数据；Jev 权重 CC BY-NC-SA 非商用；Jev-Tiny 流式只训 VAD/SNR、每步重算前缀无 KV cache、无第二路 TTS 参照</td></tr>
+<tr><td><span class="ev ev2">公开报数</span>厂商自报，未复现</td>
+    <td>官方数字</td>
+    <td>Nemotron VoiceChat FDB 1.0 TOR 1.00 / 480ms、VoiceBench #2——<b>我们没有跑过任何 E2E 全双工模型</b></td></tr>
+<tr><td><span class="ev ev3">推断</span>判断，不是结论</td>
+    <td>「E2E 全崩、没一个能商用」</td>
+    <td><b>这是推断</b>。依据 = 上三行 + 我们在 Bek 上量到的工程现实（信道、丢包、中文缺口都要专门测才暴露），<b>不是 E2E 实测</b>。若要证实：需实际部署 Nemotron / 同类模型跑我们的 M5 信道与中文协议</td></tr>
+</table>
+
+<div class="note">本页与对外 showcase 的分工（H6）：对外 = index.html（逐帧渲染功能本身）+
+echo.html（丢包开关两级分离）——<b>不含任何 E2E 对比</b>。preprint 同理：删掉
+所有与 E2E/omni 的优劣比较；Nemotron 仅作同 benchmark 报数参照（BEK-REPORT §1c
+口径声明）。</div>
+
+</body>
+</html>

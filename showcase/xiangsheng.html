@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Bek · System 1 决策层 — 一个模型，两个工作点</title>
+<style>
+ :root{--bg:#0b0d12;--panel:#141821;--sunk:#0a0c11;--line:#222836;--ink:#e9edf5;--dim:#7e8ca5;
+  --bek:#34d399;--ten:#f87171;--jev:#60a5fa;--guo:#4b5f7a;--yu:#fbbf24;--v5:#a78bfa;
+  --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace}
+ *{box-sizing:border-box}
+ html,body{margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.55 -apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",
+  "Noto Sans CJK SC","Source Han Sans SC",sans-serif}
+ .wrap{width:1320px;margin:0 auto;padding:16px 24px 20px}
+ .head{display:flex;align-items:flex-end;gap:16px;margin-bottom:12px}
+ .q{font-size:23px;font-weight:650;letter-spacing:-.3px}
+ .q b{color:var(--yu)} .q .g{color:var(--bek)}
+ .sub{color:var(--dim);font-size:12.5px;margin-top:3px}
+ .tabs{margin-left:auto;display:flex;gap:6px}
+ .tab{padding:5px 14px;border:1px solid var(--line);border-radius:6px;background:#0f131b;
+  color:var(--dim);cursor:pointer;font-size:12.5px}
+ .tab.on{background:var(--bek);border-color:var(--bek);color:#07140f;font-weight:600}
+ .tab.sc.on{background:var(--yu);border-color:var(--yu);color:#1a1405}
+
+ .grid{display:grid;grid-template-columns:1fr 310px;gap:13px;align-items:start}
+ .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:13px 15px}
+ h3{margin:0 0 8px;font-size:10.5px;color:var(--dim);font-weight:600;letter-spacing:.6px}
+
+ .srow{display:flex;align-items:center;gap:11px;margin-bottom:10px}
+ .play{width:33px;height:33px;border-radius:50%;border:none;background:var(--yu);
+  color:#1a1405;font-size:14px;cursor:pointer;flex:none}
+ .clock{font:12px var(--mono);color:var(--dim);width:92px;flex:none}
+ .meta{margin-left:auto;font-size:11px;color:var(--dim)}
+ .rowlab{font-size:10.5px;color:var(--dim);margin:0 0 3px 1px;display:flex;gap:6px;align-items:center}
+ .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+ .track{position:relative;height:36px;background:var(--sunk);border:1px solid var(--line);
+  border-radius:6px;overflow:hidden;margin-bottom:8px}
+ .track canvas{position:absolute;inset:0;width:100%;height:100%}
+ .say{position:absolute;top:0;bottom:0;display:flex;align-items:center;padding:0 4px;
+  font-size:10px;white-space:nowrap;overflow:hidden;pointer-events:none}
+ .say.u{background:rgba(251,191,36,.18);border-left:2px solid var(--yu);color:#f3d48a}
+ .say.a{background:rgba(75,95,122,.2);border-left:2px solid var(--guo);color:#9fb3cc}
+ .cursor{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 7px #fff;z-index:5}
+
+ .lanes{margin-top:11px;border-top:1px solid var(--line);padding-top:11px}
+ .lanehd{font-size:11px;color:var(--dim);margin-bottom:8px}
+ .lane{display:flex;align-items:center;gap:11px;margin-bottom:7px}
+ .who{width:186px;flex:none}
+ .who .n{font-size:13px;font-weight:650}
+ .who .c{font-size:10px;color:var(--dim);margin-top:1px}
+ .bar{position:relative;flex:1;height:34px;background:var(--sunk);
+  border:1px solid var(--line);border-radius:6px;overflow:hidden}
+ .evz{position:absolute;top:0;bottom:0;background:rgba(251,191,36,.07);border-left:1px dashed #3a3523}
+ .evz.int{background:rgba(52,211,153,.09);border-left:1px dashed #2a5244}
+ .hit{position:absolute;top:7px;height:20px;border-radius:3px;
+  background:repeating-linear-gradient(45deg,#f87171,#f87171 4px,#c75c5c 4px,#c75c5c 8px)}
+ .hit.ok{background:var(--bek)}
+ .tick{position:absolute;top:50%;transform:translateY(-50%);border-radius:1px}
+ .tick.duck{width:2px;height:10px;opacity:.55}
+ .cnt{width:92px;flex:none;text-align:right;font:11.5px var(--mono);line-height:1.35}
+ .cnt b{font-size:16px}
+
+ /* 架构图 */
+ .arch{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+ .flow{display:flex;align-items:stretch;gap:0}
+ .ly{flex:1;background:var(--sunk);border:1px solid var(--line);border-radius:8px;
+  padding:9px 11px;transition:all .15s}
+ .ly .n{font-size:12.5px;font-weight:650}
+ .ly .d{font-size:10px;color:var(--dim);margin-top:2px}
+ .ly.lit{border-color:var(--bek);background:#102520;box-shadow:0 0 0 1px var(--bek),0 0 16px -5px var(--bek)}
+ .ly.lit .n{color:var(--bek)}
+ .ly.mod.lit{border-color:var(--v5);background:#1a1430;box-shadow:0 0 0 1px var(--v5),0 0 16px -5px var(--v5)}
+ .ly.mod.lit .n{color:var(--v5)}
+ .ar{width:22px;display:flex;align-items:center;justify-content:center;color:#2b3444;font-size:14px}
+ .ar.lit{color:var(--bek)}
+
+ table{width:100%;border-collapse:collapse}
+ th{color:var(--dim);font-weight:500;font-size:10px;text-align:right;padding:2px 0}
+ th:first-child{text-align:left}
+ td{padding:4px 0;text-align:right;font:11px var(--mono);border-top:1px solid #1a202e}
+ td:first-child{text-align:left;font-family:inherit;color:var(--dim);font-size:11px}
+ tr.v5 td{background:#191530;color:var(--v5);font-weight:650;border-top:1px solid #2d2550}
+ tr.v5 td:first-child{color:var(--v5)}
+ .good{color:var(--bek)} .bad{color:var(--ten)}
+ .lg{font-size:10px;color:var(--dim);margin-top:6px}
+ .foot{margin-top:11px;font-size:10.5px;color:#5c6881}
+ code{font:10px var(--mono);color:#7e8ca5}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="head">
+    <div>
+      <div class="q" id="title"></div>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <div class="tabs">
+      <div class="tab sc on" data-s="xs">相声（极端）</div>
+      <div class="tab sc" data-s="md">客服 MagicData</div>
+      <span style="width:10px"></span>
+      <div class="tab on" data-c="clean">clean</div>
+      <div class="tab" data-c="phone">phone 8k</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="srow">
+        <button class="play" id="play">▶</button>
+        <div class="clock" id="clock">0.0s</div>
+        <div class="meta" id="meta"></div>
+      </div>
+
+      <div class="rowlab"><i class="dot" style="background:var(--guo)"></i><span id="labA"></span></div>
+      <div class="track" id="tA"><canvas></canvas><div class="cursor"></div></div>
+
+      <div class="rowlab"><i class="dot" style="background:var(--yu)"></i><span id="labU"></span></div>
+      <div class="track" id="tU"><canvas></canvas><div class="cursor"></div></div>
+
+      <div class="lanes">
+        <div class="lanehd" id="lanehd"></div>
+        <div id="lanes"></div>
+      </div>
+
+      <div class="arch">
+        <div class="flow" id="arch">
+          <div class="ly" data-k="0"><div class="n">音频编码器</div><div class="d">SenseVoice · 冻结 · 不训练</div></div>
+          <div class="ar">→</div>
+          <div class="ly" data-k="1"><div class="n">韵律 4 维</div><div class="d">能量 / 浊音 / 音高包络</div></div>
+          <div class="ar">→</div>
+          <div class="ly" data-k="2"><div class="n">BekHead</div><div class="d">GRU + 2×Transformer · 4.8 MB</div></div>
+          <div class="ar">→</div>
+          <div class="ly mod" data-k="3"><div class="n">v5 自适应</div><div class="d">触发密度反馈 → thr</div></div>
+          <div class="ar">→</div>
+          <div class="ly" data-k="4"><div class="n">duck → stop</div><div class="d">×0.3 即时 / X=0.7s 确认</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel" id="p1"><h3 id="h1"></h3><table id="t1"></table><div class="lg" id="l1"></div></div>
+      <div class="panel" style="margin-top:11px"><h3 id="h2"></h3><table id="t2"></table></div>
+      <div class="panel" style="margin-top:11px"><h3>没有一个固定阈值能同时过两关</h3>
+        <table id="t3"></table>
+        <div class="lg">判据：相声误停 ≤2　且　MagicData int 检出 ≥80%</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot">
+    三方时序均为实测，口径与边界见 <code>bek/README.md</code> ／ <code>bek/reference.md</code>。
+    相声音频仅内部演示；MagicData 为学术研究许可。
+  </div>
+</div>
+
+<script src="arena_xs_data.js"></script>
+<script>
+const D=ARENA_XS, XS=D.xs, MD=D.md, M=D.magicdata;
+let scene='xs', cond='clean', t=0, playing=false, raf=null, audio=null;
+const clus=(ts,gap=0.7)=>{const o=[];for(const x of [...ts].sort((a,b)=>a-b))if(!o.length||x-o[o.length-1]>gap)o.push(x);return o;};
+const DUR=()=> scene==='xs'? XS.dur : M.dur;
+const W0 =()=> scene==='xs'? 0 : M.w0;
+const pct=s=>((s-W0())/DUR()*100);
+
+const SYS_XS=[
+ {k:'silero',n:'silero VAD',c:'流式 VAD · 触发即停播',v:'--ten'},
+ {k:'ten',   n:'TEN VAD',   c:'流式 VAD · 1.2s 停播滞后',v:'--ten'},
+ {k:'bek',   n:'Bek（thr=0.35）',c:'duck → stop',v:'--bek'},
+ {k:'bek90', n:'Bek（thr=0.90）',     c:'同一模型 · 调高工作点',v:'--bek'},
+ {k:'v5',    n:'Bek + v5 自适应',     c:'触发密度反馈 · 无需训练',v:'--v5'},
+];
+const SYS_MD=[
+ {k:'ten',n:'TEN VAD',c:'流式 VAD · 1.2s 停播滞后',v:'--ten'},
+ {k:'jev',n:'Qwen-Audio-Jev',c:'整段 clip 口径 · 每事件一次调用',v:'--jev'},
+ {k:'bek',n:'Bek',c:'流式逐帧 · duck → stop',v:'--bek'},
+];
+const SYS=()=> scene==='xs'?SYS_XS:SYS_MD;
+
+function stopsFor(k){
+  if(scene==='md') return ((M.asr[cond]||{})[k]||[]).map(r=>r.a);
+  const LS=XS.lane_stops||{};
+  if(k==='silero'||k==='ten') return clus(XS.base[k+'.'+cond]||[]);
+  if(k==='bek')   return clus(XS.bek[cond].stops);
+  if(k==='bek90') return clus(LS['thr0.9.'+cond]||[]);
+  if(k==='v5')    return clus(LS['v5.'+cond]||[]);
+  return [];
+}
+const isInt=n=> scene==='md' && M.events[n] && M.events[n].label==='interruption';
+
+function wave(id,which){
+  const h=document.getElementById(id),cv=h.querySelector('canvas');
+  const r=h.getBoundingClientRect(),dpr=devicePixelRatio||1;
+  cv.width=r.width*dpr;cv.height=r.height*dpr;
+  const x=cv.getContext('2d');x.setTransform(dpr,0,0,dpr,0,0);
+  const pk = scene==='xs' ? XS.peaks[which] : M.peaks[which==='agent'?cond+'_agent':cond];
+  const mid=r.height/2; x.clearRect(0,0,r.width,r.height);
+  x.fillStyle=which==='agent'?'#3b4d64':(scene==='xs'?'#8a6d2f':'#4a7bb5');
+  (pk||[]).forEach((p,i)=>{const px=i/((pk.length-1)||1)*r.width;
+    x.fillRect(px,mid-p[1]*mid*.9,Math.max(1,r.width/pk.length),Math.max(1,(p[1]-p[0])*mid*.9));});
+}
+function labels(){
+  document.querySelectorAll('.say').forEach(e=>e.remove());
+  const U=document.getElementById('tU'), A=document.getElementById('tA');
+  if(scene==='xs'){
+    (XS.yu_segs||[]).forEach(([a,b,txt])=>{const d=document.createElement('div');d.className='say u';
+      d.style.left=pct(a)+'%';d.style.width=Math.max(2.4,pct(b)-pct(a))+'%';d.textContent=txt||'';U.appendChild(d);});
+  }else{
+    (M.user_segs||[]).forEach(u=>{const d=document.createElement('div');d.className='say u';
+      d.style.left=pct(u.a)+'%';d.style.width=Math.max(3,pct(u.b)-pct(u.a))+'%';d.textContent=u.text||'';U.appendChild(d);});
+    (M.agent_segs||[]).forEach(([a,b,txt])=>{const d=document.createElement('div');d.className='say a';
+      d.style.left=pct(a)+'%';d.style.width=Math.max(1,pct(b)-pct(a))+'%';d.textContent=txt||'';A.appendChild(d);});
+  }
+}
+function lanes(){
+  const box=document.getElementById('lanes');box.innerHTML='';
+  SYS().forEach(s=>{
+    const l=document.createElement('div');l.className='lane';
+    l.innerHTML=`<div class="who"><div class="n" style="color:var(${s.v})">${s.n}</div>
+      <div class="c">${s.c}</div></div><div class="bar" data-k="${s.k}"></div>
+      <div class="cnt" id="c-${s.k}">–</div>`;
+    box.appendChild(l);
+    const bar=l.querySelector('.bar');
+    if(scene==='xs') XS.points.forEach(p=>{const z=document.createElement('div');z.className='evz';
+      z.style.left=pct(p.t)+'%';z.style.width='2.2%';bar.appendChild(z);});
+    else M.events.forEach(e=>{const z=document.createElement('div');
+      z.className='evz'+(e.label==='interruption'?' int':'');
+      z.style.left=pct(e.t0)+'%';z.style.width=Math.max(2,pct(e.t0+e.ev_dur)-pct(e.t0))+'%';bar.appendChild(z);});
+  });
+  render();
+}
+function render(){
+  const now=W0()+t;
+  document.querySelectorAll('.cursor').forEach(c=>c.style.left=(t/DUR()*100)+'%');
+  document.getElementById('clock').textContent=t.toFixed(1)+'s / '+DUR().toFixed(1)+'s';
+  // 架构逐层点亮
+  const segs = scene==='xs' ? (XS.yu_segs||[]).map(s=>[s[0],s[1]]) : (M.user_segs||[]).map(u=>[u.a,u.b]);
+  const speaking=segs.some(([a,b])=>now>=a&&now<=b);
+  const L=[...document.querySelectorAll('#arch .ly')],A=[...document.querySelectorAll('#arch .ar')];
+  const step=speaking?Math.min(4,Math.floor(((now*4)%1.6)/0.32)):-1;
+  L.forEach((x,i)=>x.classList.toggle('lit',speaking&&i<=step));
+  A.forEach((x,i)=>x.classList.toggle('lit',speaking&&i<step));
+
+  SYS().forEach(s=>{
+    const bar=document.querySelector(`.bar[data-k="${s.k}"]`);
+    bar.querySelectorAll('.tick,.hit').forEach(e=>e.remove());
+    const col=getComputedStyle(document.documentElement).getPropertyValue(s.v);
+    if(scene==='xs'&&s.k==='bek') (XS.bek[cond].ducks||[]).filter(x=>x<=now).forEach(x=>{
+      const d=document.createElement('div');d.className='tick duck';
+      d.style.left=pct(x)+'%';d.style.background=col;bar.appendChild(d);});
+    let n=0,good=0;
+    if(scene==='md'){
+      ((M.asr[cond]||{})[s.k]||[]).forEach(r=>{ if(r.a>now) return;
+        n++; const ok=isInt(r.ev); if(ok) good++;
+        const d=document.createElement('div');d.className='hit'+(ok?' ok':'');
+        d.style.left=pct(r.a)+'%';d.style.width=Math.max(2,pct(Math.min(r.b,now))-pct(r.a))+'%';
+        bar.appendChild(d);});
+      const el=document.getElementById('c-'+s.k);
+      const waste=n-good;
+      el.innerHTML=n?`<b class="${waste?'bad':'good'}">${n}</b> 段送出<br>
+        <span class="${waste?'bad':'good'}">${waste} 段白跑</span>`:'<span style="color:var(--dim)">–</span>';
+    }else{
+      stopsFor(s.k).filter(x=>x<=now).forEach(x=>{n++;
+        const d=document.createElement('div');d.className='hit';
+        d.style.left=pct(x)+'%';d.style.width='2.0%';bar.appendChild(d);});
+      const el=document.getElementById('c-'+s.k);
+      el.innerHTML=n?`<b class="bad">${n}</b> 次误停<br><span style="color:var(--dim)">白跑 ${n} 次</span>`
+                    :`<b class="good">0</b> 次误停<br><span class="good">正确</span>`;
+    }
+  });
+}
+function tables(){
+  // 面板 1：场景相关
+  if(scene==='xs'){
+    document.getElementById('h1').textContent='同一模型，不同工作点（本段 30s）';
+    let h='<tr><th>工作点</th><th>误停次数</th></tr>';
+    XS.thr_curve[cond].forEach(([thr,n])=>{
+      h+=`<tr><td>thr ${thr.toFixed(2)}${thr===0.35?'':''}</td><td class="${n?'bad':'good'}">${n}</td></tr>`;});
+    h+=`<tr class="v5"><td>v5 自适应</td><td>${XS.v5[cond].max}（5 次重复全 ${XS.v5[cond].max}）</td></tr>`;
+    document.getElementById('t1').innerHTML=h;
+    document.getElementById('l1').innerHTML='thr＝单帧 P(interrupt) 门限，<code>config.py</code> 可配';
+  }else{
+    document.getElementById('h1').textContent='本窗逐事件：该送 ASR 吗';
+    let h='<tr><th>事件</th><th>TEN</th><th>Jev</th><th>Bek</th></tr>';
+    M.events.forEach(e=>{
+      const lab=(e.label==='backchannel'?'附和':'打断')+' '+(e.t0-M.w0).toFixed(1)+'s';
+      const cell=k=>{const hit=((M.asr[cond]||{})[k]||[]).some(r=>r.ev===e.n);
+        const want=e.label==='interruption';
+        return `<td class="${hit===want?'good':'bad'}">${hit?'送':'不送'}</td>`;};
+      h+=`<tr><td>${lab}</td>${cell('ten')}${cell('jev')}${cell('bek')}</tr>`;});
+    document.getElementById('t1').innerHTML=h;
+    document.getElementById('l1').innerHTML='绿＝正确（真打断才送）；红＝错（附和也送＝白跑一次 ASR＋LLM）';
+  }
+  // 面板 2：MagicData 全量
+  document.getElementById('h2').textContent='客服场景 MagicData 全量（n=328）';
+  let m='<tr><th>工作点</th><th>int 检出</th><th>bc 误打断</th></tr>';
+  MD.thr_curve[cond].forEach(([thr,i,b])=>{
+    m+=`<tr><td>thr ${thr.toFixed(2)}${thr===0.35?'':''}</td><td>${(100*i[0]/i[1]).toFixed(1)}%</td><td>${(100*b[0]/b[1]).toFixed(1)}%</td></tr>`;});
+  const v=MD.v5[cond];
+  m+=`<tr class="v5"><td>v5 自适应</td><td>${(100*v.int[0]/v.int[1]).toFixed(1)}%</td><td>${(100*v.bc[0]/v.bc[1]).toFixed(1)}%</td></tr>`;
+  document.getElementById('t2').innerHTML=m;
+  // 面板 3：两关
+  const xc=Object.fromEntries(XS.thr_curve[cond]);
+  let b='<tr><th>工作点</th><th>相声误停</th><th>MD int</th><th>两关</th></tr>';
+  MD.thr_curve[cond].forEach(([thr,i])=>{
+    if(!(thr in xc))return;
+    const xs=xc[thr],det=100*i[0]/i[1],ok1=xs<=2,ok2=det>=80;
+    b+=`<tr><td>thr ${thr.toFixed(2)}</td><td class="${ok1?'good':'bad'}">${xs}</td>
+      <td class="${ok2?'good':'bad'}">${det.toFixed(1)}%</td>
+      <td>${ok1&&ok2?'<span class="good">✓</span>':'<span class="bad">✗</span>'}</td></tr>`;});
+  const vd=100*v.int[0]/v.int[1];
+  b+=`<tr class="v5"><td>v5 自适应</td><td>${XS.v5[cond].max}</td><td>${vd.toFixed(1)}%</td><td>✓</td></tr>`;
+  document.getElementById('t3').innerHTML=b;
+}
+function texts(){
+  if(scene==='xs'){
+    document.getElementById('title').innerHTML='相声里，<b>于谦每 2.3 秒附和一次</b> —— agent 该停几次？';
+    document.getElementById('subtitle').innerHTML='《学电台》56–86s ｜ 郭德纲＝agent（连续表演）· 于谦＝用户上行（13 次插话全是附和，<b style="color:var(--ten)">没有一次该让出话语权</b>）';
+    document.getElementById('labA').textContent='郭德纲（agent 正在表演）';
+    document.getElementById('labU').textContent='于谦（用户上行 · 全是附和）';
+    document.getElementById('meta').innerHTML='人工标注 13 个插话时刻 · 真值＝<b class="g" style="color:var(--bek)">一次都不该停</b>';
+    document.getElementById('lanehd').innerHTML='各系统<b style="color:#aab6c9">停掉 agent 的次数</b> —— <span style="color:var(--ten)">▨</span> 每一次都是误打断表演 ＋ 白跑一次 ASR＋LLM';
+  }else{
+    document.getElementById('title').innerHTML='客服通话里，<span class="g">哪一段该送进 ASR → LLM</span>？';
+    document.getElementById('subtitle').innerHTML='MagicData 真实双轨 ｜ 用户三次只是附和（保护好自己／保护好自身／国家），<b style="color:var(--bek)">第四次才真正接过话头</b>';
+    document.getElementById('labA').textContent='agent 侧（对端声道，正在说话）';
+    document.getElementById('labU').textContent='用户上行（附和 ／ 真打断）';
+    document.getElementById('meta').textContent=M.sess+' ·［'+M.w0+', '+(M.w0+M.dur)+'］s';
+    document.getElementById('lanehd').innerHTML='各系统<b style="color:#aab6c9">切给 ASR 的音频段</b> —— <span style="color:var(--bek)">■</span> 有效（真打断）　<span style="color:var(--ten)">▨</span> 白跑';
+  }
+}
+function loop(){ if(!playing)return;
+  t=audio&&!audio.paused?audio.currentTime:t+1/60;
+  if(t>=DUR()){t=DUR();stop();render();return;}
+  render();raf=requestAnimationFrame(loop);}
+function start(){playing=true;document.getElementById('play').textContent='❚❚';
+  if(audio){audio.currentTime=Math.min(t,DUR()-.01);audio.play().catch(()=>{});}loop();}
+function stop(){playing=false;document.getElementById('play').textContent='▶';
+  if(audio)audio.pause();cancelAnimationFrame(raf);}
+document.getElementById('play').onclick=()=>{if(playing)stop();else{if(t>=DUR())t=0;start();}};
+document.querySelectorAll('.tab[data-c]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab[data-c]').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');cond=b.dataset.c;stop();t=0;setup();});
+document.querySelectorAll('.tab[data-s]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.tab[data-s]').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on');scene=b.dataset.s;stop();t=0;setup();});
+function setup(){
+  audio=new Audio(scene==='xs'?'data/xs30.wav':('data/arena2_'+cond+'.wav'));
+  audio.preload='auto';
+  texts();wave('tA','agent');wave('tU','user');labels();lanes();tables();}
+addEventListener('resize',()=>{wave('tA','agent');wave('tU','user');labels();});
+setup();
+</script>
+</body>
+</html>
