@@ -193,18 +193,36 @@ cd ../agent && python -I lk_agent.py
 - **旁人声学同构地板**：babble FP 44.98%；`talking_to_other` stop 触发
   100%（设计使然，整条「要不要理会」决策链在下游）。
 
-## 关于本仓（private）
+## 关于本仓
 
-这是研究期的内部仓库，不是即插即用的发行版。两件事要先知道：
+**这是研究期的工作记录，不是即插即用的发行版。** 拿来用之前要知道三件事：
 
 1. **代码里的路径是开发机硬编码的**（`/cache/zhangjing/voiceagent/...`）。
    `bek/*.py` 里的 `ROOT` / `CKPT` / 数据路径都需要按你的环境改。
-2. **音频与权重不在仓库里**：`showcase/data/` 见 [showcase/README](showcase/README.md)；
-   编码器（SenseVoiceSmall）使用者自备；判头 ckpt 在开发机
-   `runs/bek_v110/head_last.pt`（4.8 MB），未随此 private 仓分发。
+   `eval/` 下的脚本依赖开发机的数据与冻结结果，**无法独立运行**，
+   公开它们是为了让口径可核，不是为了开箱即跑。
+2. **音频与权重不在仓库里**：`showcase/data/` 见
+   [showcase/README](showcase/README.md)（MagicData 限学术研究、相声为
+   版权素材，均不分发）；编码器 SenseVoiceSmall 使用者自备；判头 ckpt
+   （4.8 MB）在开发机 `runs/bek_v110/head_last.pt`，**未随本仓分发**，
+   需要请直接联系。
+3. **结论有有效期**：每一期的结论都标了验收状态，**包括已被后续推翻的**。
+   看 [DEVLOG.md](DEVLOG.md) 顶部的总览表——"已撤回"那几行和"成立"
+   同样重要，照着一条过期的 claim 去用会踩我们踩过的坑。
 
-研究结论的完整时间线见 [DEVLOG.md](DEVLOG.md)；逐轮原始记录（跑批命令、
-中间产物、失败分支、独立验收报告）在开发机 `voiceagent/agent/` 下。
+逐轮原始记录（跑批命令、中间产物、失败分支、独立验收报告）在开发机
+`voiceagent/agent/` 下，不在本仓。
+
+### 给想直接用的同事
+
+- **要判「这段是附和还是真打断」**：看
+  [适用范围](#适用范围不只是-voice-agent)（含无自播音频场景）与
+  [INTERFACE](bek/INTERFACE.md)。
+- **要评测自己的方案**：看 [hf-dataset/](hf-dataset/)——事件协议、标注
+  判据、打分口径都在，音频自备。**先读那里关于时长捷径的警告**，
+  否则容易做出一个看着很高、换场景就崩的数字。
+- **想知道哪些路我们试过且失败了**：DEVLOG 的"已撤回"与各期负结果——
+  自适应 X、dither=0.0、int/bc 轴上的优势主张，都有完整的否决依据。
 
 ## 许可
 
