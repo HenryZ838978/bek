@@ -1,7 +1,36 @@
-# Bek — 电话 agent 的音频 System 1 决策层
+# Bek — 用韵律做轮次决策的一种实现
 
 > 决定**哪一段语音才值得送进后面的 ASR → LLM**。
 > 不转写、不生成、不碰语义——每 60ms 一个判定点，4.8 MB 判头。
+
+## 定位：我们主张什么，不主张什么
+
+**不主张**：在轮次检测这条赛道上 SOTA。恰恰相反——本仓记录了我们自己
+两轮、两种协议下在该轴上**输给调优 VAD** 的完整负结果（见下方更正与
+[DEVLOG](DEVLOG.md) M7/M8）。
+
+**主张**：这是**用韵律通道实现轮次决策的一种做法**，它的设计取舍、失效
+边界与跨域行为被完整测量并公开。定位是 technical report，不是 SOTA 宣称。
+
+### 为什么不去争那条赛道
+
+Gabriel Skantze（KTH，Voice Activity Projection / VAP 的提出者）在
+[arXiv 2612.05869](https://arxiv.org/abs/2612.05869)（2026-12-03）中证明：
+TurnBench 这类轮次基准**可以在不预测轮次的情况下被解开**。纯 voice-activity
+因果规则拿到 **INT recall 0.987 / EOT 0.979**，而该基准自家用 104 小时
+训练集微调的 VAP 基线只有 0.960 / 0.831；**把 VAP 加进规则，recall 一点
+不涨**（0.979 → 0.979），只降低时延——而该基准不对时延排名。他的诊断：
+
+> *"interruptions are sustained while most backchannels are short, so
+> **listener duration alone largely encodes the label**."*
+
+TurnBench 作者已确认该问题并采纳其 decision-point 协议改为 v2。
+
+**我们独立撞上了同一件事**：单一时长门在我们的三份语料上分类准确率为
+MagicData **93.4%** / EmiliaDuplex **100.0%** / duplex-cue **92.2%**。
+
+所以本仓不把"在这些基准上的分数"当作价值主张。真正值得报告的是：
+**在时长捷径失效的场景里，韵律通道提供了什么**，以及**它在哪里失效**。
 
 ![Bek 在相声《学电台》上的逐帧决策](assets/bek-xiangsheng.gif)
 
@@ -84,12 +113,51 @@ int/bc 判别那条轴已经撤回（见上方更正）。经过消融与跨域�
 4 行在延长资格内，bc 误打断 84% 走 STOP 路径、与 X 无关）；dither=0.0
 （int 检出掉 9.0pp，改用内容哈希固定种子保可复现）。
 
+## 适用范围：不只是 voice agent
+
+Bek 原本是为实时 voice agent 设计的（上行 = 用户，第二路 = agent 自己正在
+播的 TTS）。2026-12-24 实测证明：**只要能把对手那一路分稳，离线语音识别
+场景同样可用**——即便完全没有自播音频。
+
+**做法**：用说话人分离（diarization）把对方那一路分出来，当作第二路喂进去
+（mock as TTS audio）。离线场景在这里反而有优势：可以用**非因果** diarization
+拿到远高于在线的分离质量，而 Bek 本身严格因果，两者不冲突。
+
+**实测**（MagicData 双轨真人对话，把第二路从合成 TTS 换成真人对端轨，
+n=118 clean；完整记录见 [DEVLOG](DEVLOG.md) M11）：
+
+| 第二路 | 重叠 s/min | bc 误打断 | int 检出 |
+|---|---|---|---|
+| 合成 TTS（原协议） | 1.005 | 27.7% | **84.9%** [72.9, 92.1] |
+| **真人对端轨** | 1.097 | 18.5% | **71.7%** [58.4, 82.0] |
+
+对照：把第二路**置零**（而非换人）时 int 检出是 **0.0%**。所以换真人
+只掉约 13pp 且 CI 大幅重叠，**不是失能**——双流余弦要的是「对端此刻在
+不在说、和我像不像」这个关系量，不是 TTS 的声学指纹。
+
+**接入时注意四条**：
+
+1. **关掉 AEC 与回声检查**（`use_aec=False`、`echo_corr_thr=None`）。
+   实测它们在双真人下**不伤但无用**：两路不相关，NLMS 学不到可对消成分；
+   回声 Pearson 检查反而偶尔把对端误判成回声、拦掉几个 stop。
+2. **预期 int 检出约 72%**（相对原协议 85%），且 bc 误打断同向下降
+   （27.7% → 18.5%）——这是工作点整体保守化，可用降 thr 往回换。
+3. **问题定义是非对称的**（上行 vs 我自己在播）。N 方场景需把说话人 i
+   当"agent"、其余当"上行"跑 N 遍；两方对抗（如质询 vs 应答）则退化为
+   原结构，一遍即可。
+4. **分离质量直接决定上限**——第二路是分离结果而非已知信号，误差会传导。
+
+**边界**：n=118 单条件小范围测试，未跑 phone / 未跑全量；真实庭审录音
+（混响、多于两方、不同录音链路）未测。
+
 ## 仓库结构
 
 | 目录 | 内容 |
 |---|---|
 | [`bek/`](bek/) | 实现、模型卡、接口契约、**完整文档**（[README](bek/README.md) · [MODEL_CARD](bek/MODEL_CARD.md) · [INTERFACE](bek/INTERFACE.md)） |
-| [`paper/`](paper/) | preprint（LaTeX 源 + PDF + 配图生成脚本） |
+| [`DEVLOG.md`](DEVLOG.md) | **研究日志**：M7–M11 逐期结论，含已撤回项与验收状态 |
+| [`eval/`](eval/) | 评测脚本节选（M11 三臂对照与打分，口径可核） |
+| [`paper/`](paper/) | 文稿草稿（LaTeX 源 + PDF + 配图脚本）。**注**：正文仍是按 preprint 写的，定位改为 technical report 后尚未重写，以 README 与 DEVLOG 为准 |
 | [`hf-dataset/`](hf-dataset/) | 评测协议数据集（事件表 + 标注判据，音频不分发） |
 | [`showcase/`](showcase/) | 逐帧决策可视化（HTML，本地打开即可） |
 | [`assets/`](assets/) | 主图 GIF / MP4 |
@@ -148,9 +216,13 @@ MagicData 为学术研究许可、不随交付物分发；相声素材仅内部�
 
 ```bibtex
 @misc{zhang2026bek,
-  title  = {Bek: A Causal Streaming System-1 Decision Layer for Telephone Voice Agents},
+  title  = {Bek: Turn-Taking Decisions from Prosody --- A Causal Streaming
+            Implementation and Its Failure Boundaries},
   author = {Jing Zhang},
   year   = {2026},
-  note   = {Independent Research}
+  note   = {Technical report, independent research. No DOI; cite the repository.}
 }
 ```
+
+本仓**不申请 DOI**——它是研究期的工作记录，不是定稿发表物。要引用请直接
+指向本仓库与 [DEVLOG](DEVLOG.md) 中对应的那一期结论。
